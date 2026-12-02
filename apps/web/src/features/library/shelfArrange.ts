@@ -80,9 +80,3 @@ export function groupShelfItems(items: UploadItem[], arrange: ShelfArrange): She
     items: buckets.get(key) || [],
   }))
 }
-
-export const ARRANGE_OPTIONS: Array<{ id: ShelfArrange; label: string }> = [
-  { id: 'flat', label: '默认' },
-  { id: 'year', label: '按年份' },
-  { id: 'venue', label: '按类型' },
-]

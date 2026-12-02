@@ -6,7 +6,7 @@ import {
   notesExportFilename,
   tipTapJsonToMarkdown,
 } from '@/features/reading/notesExportMarkdown'
-import { getNotes, putNotes } from '@/services/api'
+import { deleteNotes, getNotes, putNotes } from '@/services/api'
 
 export type NoteDoc = {
   html: string
@@ -18,6 +18,42 @@ export type NoteDoc = {
 
 function notesKey(uploadId: string) {
   return `start:reading-notes:${uploadId}`
+}
+
+const pendingSaves = new Map<string, Set<Promise<unknown>>>()
+
+function trackSave<T>(uploadId: string, request: Promise<T>): Promise<T> {
+  const saves = pendingSaves.get(uploadId) ?? new Set<Promise<unknown>>()
+  saves.add(request)
+  pendingSaves.set(uploadId, saves)
+  void request.finally(() => {
+    saves.delete(request)
+    if (!saves.size) pendingSaves.delete(uploadId)
+  }).catch(() => {})
+  return request
+}
+
+export async function deleteNoteDoc(uploadId: string): Promise<void> {
+  // Stop mounted editors before the DELETE request so pending autosaves cannot restore the note.
+  document.dispatchEvent(new CustomEvent('ks:note-delete', { detail: uploadId }))
+  try {
+    await Promise.allSettled([...(pendingSaves.get(uploadId) ?? [])])
+    await deleteNotes(uploadId)
+    try { localStorage.removeItem(notesKey(uploadId)) } catch { /* private mode */ }
+  } catch (error) {
+    document.dispatchEvent(new CustomEvent('ks:note-delete-cancel', { detail: uploadId }))
+    throw error
+  }
+}
+
+export async function suspendNoteAutosave(uploadId: string): Promise<() => void> {
+  document.dispatchEvent(new CustomEvent('ks:note-delete', { detail: uploadId }))
+  await Promise.allSettled([...(pendingSaves.get(uploadId) ?? [])])
+  return () => document.dispatchEvent(new CustomEvent('ks:note-delete-cancel', { detail: uploadId }))
+}
+
+export function clearNoteDocCache(uploadId: string): void {
+  try { localStorage.removeItem(notesKey(uploadId)) } catch { /* private mode */ }
 }
 
 function escapeHtml(s: string) {
@@ -174,11 +210,11 @@ export async function fetchNoteDoc(uploadId: string): Promise<NoteDoc | null> {
   const local = loadNoteDocLocal(uploadId)
   if (local && ((local.html || '').trim() || local.json)) {
     try {
-      await putNotes(uploadId, {
+      await trackSave(uploadId, putNotes(uploadId, {
         html: local.html || '',
         json: local.json,
         updated_at: local.updatedAt,
-      })
+      }))
     } catch {
       /* keep local */
     }
@@ -207,11 +243,11 @@ export async function saveNoteDoc(
   }
   cacheLocal(uploadId, doc)
   try {
-    await putNotes(uploadId, {
+    await trackSave(uploadId, putNotes(uploadId, {
       html,
       json,
       updated_at: doc.updatedAt,
-    })
+    }))
     return { ok: true, localOnly: false, updatedAt: doc.updatedAt }
   } catch (err) {
     return {

@@ -1,38 +1,27 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   FileText,
-  ScanSearch,
   Upload,
-  Cpu,
-  Cloud,
-  Layers,
   ChevronLeft,
   ChevronRight,
-  Columns2,
-  ArrowLeft,
-  Loader2,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { useUploads } from '@/features/uploads/UploadsContext'
 import {
-  formatBytes,
   getTask,
   loadParseArtifacts,
   ensureLinkZh,
   fetchArtifactJson,
   fetchArtifactText,
   pollTask,
-  saveTaskLayout,
-  uploadTaskImage,
   type UploadItem,
 } from '@/services/api'
 import { getCachedUploadBlob } from '@/features/parse/previewCache'
-import { cropPdfPageRegion } from '@/features/parse/cropPdfRegion'
-import ParseConfigPanel, {
-  modeToBackend,
-  PARSE_MODE_OPTIONS,
-  type ParseConfigValue,
-} from '@/features/parse/ParseConfigPanel'
+import ParseConfigPanel from '@/features/parse/ParseConfigPanel'
+import { modeToBackend, type ParseMode } from '@/features/parse/parseModes'
 import MarkdownPanel from '@/features/parse/MarkdownPanel'
 import {
   buildLinkedLayout,
@@ -40,17 +29,9 @@ import {
   type ContentListItem,
 } from '@/features/parse/linkSegments'
 import {
-  addLayoutBox,
-  deleteLayoutBox,
-  EDITABLE_TYPES,
-  setLayoutBoxBBox,
-  setLayoutBoxType,
-} from '@/features/parse/layoutEditOps'
-import {
   bboxToPercent,
   colorForType,
   getPageSize,
-  type BBox,
   type LayoutBox,
   type MiddleJson,
 } from '@/features/parse/middleTypes'
@@ -62,70 +43,43 @@ function extOf(name: string) {
 function PreviewToolbar({
   currentPage,
   pageCount,
+  zoom,
+  onZoomChange,
   onPrev,
   onNext,
   onBack,
-  title = '原文件',
-  boxCount,
-  editMode,
-  onToggleEdit,
-  drawMode,
-  onToggleDraw,
-  selectedBoxId,
-  selectedType,
-  drawType = 'text',
-  onChangeType,
-  onDeleteSelected,
-  onSaveEdit,
-  onCancelEdit,
-  saving,
+  title,
 }: {
   currentPage: number
   pageCount: number
+  zoom: number
+  onZoomChange: (next: number) => void
   onPrev: () => void
   onNext: () => void
   onBack: () => void
   title?: string
-  boxCount?: number
-  editMode?: boolean
-  onToggleEdit?: () => void
-  drawMode?: boolean
-  onToggleDraw?: () => void
-  selectedBoxId?: string | null
-  selectedType?: string
-  drawType?: string
-  onChangeType?: (t: string) => void
-  onDeleteSelected?: () => void
-  onSaveEdit?: () => void
-  onCancelEdit?: () => void
-  saving?: boolean
 }) {
   const atStart = currentPage <= 1
   const atEnd = pageCount > 0 ? currentPage >= pageCount : true
 
   return (
-    <header className="relative flex shrink-0 flex-col gap-2 px-4 py-3">
-      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-        <div className="flex min-w-0 items-center gap-3 justify-self-start">
-          <span className="shrink-0 text-[15px] font-semibold text-ink">{title}</span>
+    <header className="ks-parse-preview-bar flex h-10 shrink-0 items-center justify-between gap-2 bg-[#fafafd] px-2">
+        <div className="flex shrink-0 items-center gap-2">
+          {title && <span className="ks-parse-preview-title whitespace-nowrap text-[12px] font-semibold text-[#30333a]">{title}</span>}
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-semibold text-[#4f46e5] transition hover:bg-[#f3f4fb]"
+            title="导入其他文件"
+            aria-label="导入其他文件"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#4f46e5] transition hover:bg-[#e8e6fb]"
           >
             <Upload size={14} />
-            上传
           </button>
-          {typeof boxCount === 'number' && boxCount > 0 && (
-            <span className="rounded-md bg-[#eef0fb] px-2 py-0.5 text-[11px] font-semibold text-[#4f46e5]">
-              {boxCount} 个框
-            </span>
-          )}
         </div>
 
-        <div className="justify-self-center">
+        <div className="ks-parse-preview-controls flex items-center gap-2">
           {pageCount > 0 ? (
-            <div className="flex items-center gap-1.5 text-[14px] text-ink">
+            <div className="ks-parse-preview-pages flex items-center gap-1.5 text-ink">
               <button
                 type="button"
                 disabled={atStart}
@@ -135,7 +89,7 @@ function PreviewToolbar({
               >
                 <ChevronLeft size={18} />
               </button>
-              <span className="min-w-[4.5rem] text-center tabular-nums">
+              <span className="min-w-10 whitespace-nowrap text-center text-[11px] tabular-nums">
                 {currentPage} / {pageCount}
               </span>
               <button
@@ -149,207 +103,65 @@ function PreviewToolbar({
               </button>
             </div>
           ) : null}
-        </div>
-
-        <div className="flex items-center justify-end gap-1.5 justify-self-end">
-          {onToggleEdit ? (
+          <span className="ks-parse-preview-rule h-4 w-px bg-[#d1d3d9]" />
+          <div className="flex items-center gap-0.5">
             <button
               type="button"
-              onClick={onToggleEdit}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[12px] font-semibold transition ${
-                editMode ? 'bg-[#4f46e5] text-white' : 'text-[#4f46e5] hover:bg-[#eef0fb]'
-              }`}
+              title="缩小"
+              disabled={zoom <= 60}
+              onClick={() => onZoomChange(Math.max(60, zoom - 10))}
+              className="flex h-7 w-7 items-center justify-center rounded text-[#626771] hover:bg-[#e8e9ed] disabled:opacity-35"
             >
-              {editMode ? '编辑中' : '编辑框选'}
+              <ZoomOut size={13} />
             </button>
-          ) : (
-            <span className="inline-flex text-[#c5c9dc]">
-              <Columns2 size={17} />
-            </span>
-          )}
-        </div>
-      </div>
-
-      {editMode && (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-[#f3f4fb] px-3 py-2">
-          <button
-            type="button"
-            onClick={onToggleDraw}
-            className={`rounded-lg px-2.5 py-1 text-[12px] font-semibold transition ${
-              drawMode ? 'bg-[#4f46e5] text-white' : 'bg-white text-[#4f46e5]'
-            }`}
-          >
-            {drawMode ? '绘制中…拖拽松手' : '新画框'}
-          </button>
-          <label className="flex items-center gap-1.5 text-[12px] text-ink-soft">
-            类型
-            <select
-              value={selectedBoxId ? selectedType || 'text' : drawType || 'text'}
-              onChange={(e) => onChangeType?.(e.target.value)}
-              className="rounded-md border border-[#dfe3f5] bg-white px-2 py-1 text-[12px] font-semibold text-ink"
+            <span className="ks-parse-preview-zoom w-10 text-center text-[10px] tabular-nums text-[#555a63]">{zoom}%</span>
+            <button
+              type="button"
+              title="放大"
+              disabled={zoom >= 180}
+              onClick={() => onZoomChange(Math.min(180, zoom + 10))}
+              className="flex h-7 w-7 items-center justify-center rounded text-[#626771] hover:bg-[#e8e9ed] disabled:opacity-35"
             >
-              {EDITABLE_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          </label>
-          {!selectedBoxId && drawType === 'image_body' ? (
-            <span className="text-[11px] text-[#6a70a0]">新画 image_body 会裁切 PDF 同步到右侧</span>
-          ) : null}
-          <button
-            type="button"
-            disabled={!selectedBoxId}
-            onClick={onDeleteSelected}
-            className="rounded-lg bg-white px-2.5 py-1 text-[12px] font-semibold text-[#dc2626] transition hover:bg-[#fef2f2] disabled:opacity-40"
-          >
-            删除选中
-          </button>
-          <span className="flex-1" />
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onCancelEdit}
-            className="rounded-lg px-2.5 py-1 text-[12px] font-semibold text-[#6a70a0] hover:bg-white"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onSaveEdit}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#4f46e5] px-3 py-1 text-[12px] font-semibold text-white disabled:opacity-60"
-          >
-            {saving ? <Loader2 size={13} className="animate-spin" /> : null}
-            保存
-          </button>
+              <ZoomIn size={13} />
+            </button>
+          </div>
         </div>
-      )}
     </header>
   )
 }
 
-type OverlayHandlers = {
-  onHover: (id: string | null) => void
-  editMode?: boolean
-  selectedBoxId?: string | null
-  drawMode?: boolean
-  onSelectBox?: (id: string | null) => void
-  onBoxBBoxCommit?: (id: string, bbox: BBox) => void
-  onDrawComplete?: (pageIndex: number, bbox: BBox) => void
-}
+const MAX_PREVIEW_WIDTH = 860
 
 function paintOverlays(
   pageEls: HTMLElement[],
   boxes: LayoutBox[],
   middle: MiddleJson | null,
-  handlers: OverlayHandlers,
+  onHover: (id: string | null) => void,
 ) {
-  const {
-    onHover,
-    editMode = false,
-    selectedBoxId = null,
-    drawMode = false,
-    onSelectBox,
-    onBoxBBoxCommit,
-    onDrawComplete,
-  } = handlers
-
   for (const wrap of pageEls) {
     const pageNum = Number(wrap.dataset.page || 1)
     const pageIndex = pageNum - 1
     const layer = wrap.querySelector<HTMLElement>('[data-overlay-layer]')
-    const frame = wrap.querySelector<HTMLElement>('[data-page-frame]')
-    if (!layer || !frame) continue
+    if (!layer) continue
 
     layer.innerHTML = ''
     const pageSize = getPageSize(middle, pageIndex)
     if (!pageSize) continue
 
-    // Draw-new-box rubber band on this page
-    if (editMode && drawMode && onDrawComplete) {
-      layer.style.cursor = 'crosshair'
-      let start: { x: number; y: number } | null = null
-      let rubber: HTMLDivElement | null = null
-
-      const toPdf = (clientX: number, clientY: number): [number, number] => {
-        const r = frame.getBoundingClientRect()
-        const x = ((clientX - r.left) / r.width) * pageSize[0]
-        const y = ((clientY - r.top) / r.height) * pageSize[1]
-        return [x, y]
-      }
-
-      layer.onmousedown = (ev) => {
-        if (ev.button !== 0) return
-        ev.preventDefault()
-        ev.stopPropagation()
-        start = { x: ev.clientX, y: ev.clientY }
-        rubber = document.createElement('div')
-        rubber.className = 'pointer-events-none absolute border-2 border-dashed border-[#4f46e5] bg-[#4f46e5]/15'
-        layer.appendChild(rubber)
-      }
-      layer.onmousemove = (ev) => {
-        if (!start || !rubber) return
-        const r = frame.getBoundingClientRect()
-        const x0 = Math.min(start.x, ev.clientX) - r.left
-        const y0 = Math.min(start.y, ev.clientY) - r.top
-        const w = Math.abs(ev.clientX - start.x)
-        const h = Math.abs(ev.clientY - start.y)
-        rubber.style.left = `${(x0 / r.width) * 100}%`
-        rubber.style.top = `${(y0 / r.height) * 100}%`
-        rubber.style.width = `${(w / r.width) * 100}%`
-        rubber.style.height = `${(h / r.height) * 100}%`
-      }
-      layer.onmouseup = (ev) => {
-        if (!start) return
-        const [x0, y0] = toPdf(start.x, start.y)
-        const [x1, y1] = toPdf(ev.clientX, ev.clientY)
-        start = null
-        rubber?.remove()
-        rubber = null
-        const bbox: BBox = [
-          Math.min(x0, x1),
-          Math.min(y0, y1),
-          Math.max(x0, x1),
-          Math.max(y0, y1),
-        ]
-        if (Math.abs(bbox[2] - bbox[0]) < 8 || Math.abs(bbox[3] - bbox[1]) < 8) return
-        onDrawComplete(pageIndex, bbox)
-      }
-    } else {
-      layer.onmousedown = null
-      layer.onmousemove = null
-      layer.onmouseup = null
-      layer.style.cursor = ''
-    }
-
-    if (drawMode) continue // only rubber-band while drawing
-
     const pageBoxes = boxes.filter((b) => b.pageIndex === pageIndex)
     for (const box of pageBoxes) {
-      const pct = bboxToPercent(box.bbox, pageSize)
       const color = colorForType(box.type)
-      const selected = editMode && selectedBoxId === box.id
-
-      const el = document.createElement('button')
-      el.type = 'button'
+      const el = document.createElement('div')
+      el.setAttribute('aria-hidden', 'true')
       el.dataset.boxId = box.id
       el.dataset.boxColor = color
       if (box.segmentId) el.dataset.segmentId = box.segmentId
-      else delete el.dataset.segmentId
       el.className = 'absolute box-border transition-[box-shadow,background-color] duration-150'
-      el.style.setProperty('--box-color', color)
-      el.style.left = pct.left
-      el.style.top = pct.top
-      el.style.width = pct.width
-      el.style.height = pct.height
-      el.style.border = selected ? `2.5px solid ${color}` : `1.5px solid ${color}`
-      el.style.background = selected ? `${color}33` : `${color}14`
-      el.style.boxShadow = selected ? `0 0 0 2px ${color}` : 'none'
-      el.style.cursor = editMode ? 'pointer' : 'pointer'
-      el.style.overflow = 'visible'
-      el.style.zIndex = selected ? '8' : '1'
+      Object.assign(el.style, bboxToPercent(box.bbox, pageSize), {
+        border: `1.5px solid ${color}`,
+        background: `${color}14`,
+        pointerEvents: 'auto',
+      })
 
       const label = document.createElement('span')
       label.dataset.boxLabel = '1'
@@ -357,84 +169,11 @@ function paintOverlays(
       label.className =
         'pointer-events-none absolute left-0 top-0 z-10 max-w-full truncate rounded-br px-1.5 py-0.5 text-[10px] font-bold leading-none text-white shadow-sm'
       label.style.backgroundColor = color
-      label.style.opacity = editMode || selected ? '1' : '0'
+      label.style.opacity = '0'
       label.style.transition = 'opacity 120ms ease'
 
-      if (editMode) {
-        el.addEventListener('click', (ev) => {
-          ev.preventDefault()
-          ev.stopPropagation()
-          onSelectBox?.(box.id)
-        })
-        // Move whole box by dragging body
-        el.addEventListener('mousedown', (ev) => {
-          if (ev.button !== 0 || (ev.target as HTMLElement).dataset.handle) return
-          if (selectedBoxId !== box.id) return
-          ev.preventDefault()
-          ev.stopPropagation()
-          const startX = ev.clientX
-          const startY = ev.clientY
-          const [bx0, by0, bx1, by1] = box.bbox
-          const r = frame.getBoundingClientRect()
-          const onMove = (e: MouseEvent) => {
-            const dx = ((e.clientX - startX) / r.width) * pageSize[0]
-            const dy = ((e.clientY - startY) / r.height) * pageSize[1]
-            const nb: BBox = [bx0 + dx, by0 + dy, bx1 + dx, by1 + dy]
-            const p = bboxToPercent(nb, pageSize)
-            el.style.left = p.left
-            el.style.top = p.top
-            el.style.width = p.width
-            el.style.height = p.height
-            ;(el as HTMLButtonElement & { _draftBBox?: BBox })._draftBBox = nb
-          }
-          const onUp = () => {
-            window.removeEventListener('mousemove', onMove)
-            window.removeEventListener('mouseup', onUp)
-            const draft = (el as HTMLButtonElement & { _draftBBox?: BBox })._draftBBox
-            if (draft) onBoxBBoxCommit?.(box.id, draft)
-          }
-          window.addEventListener('mousemove', onMove)
-          window.addEventListener('mouseup', onUp)
-        })
-      } else {
-        el.addEventListener('mouseenter', () => onHover(box.id))
-        el.addEventListener('mouseleave', () => onHover(null))
-      }
-
-      if (selected && onBoxBBoxCommit) {
-        const handle = document.createElement('span')
-        handle.dataset.handle = 'se'
-        handle.className = 'absolute bottom-0 right-0 z-20 h-3 w-3 translate-x-1/2 translate-y-1/2 rounded-sm bg-white'
-        handle.style.border = `2px solid ${color}`
-        handle.style.cursor = 'nwse-resize'
-        handle.addEventListener('mousedown', (ev) => {
-          ev.preventDefault()
-          ev.stopPropagation()
-          const startX = ev.clientX
-          const startY = ev.clientY
-          const [bx0, by0, bx1, by1] = box.bbox
-          const r = frame.getBoundingClientRect()
-          const onMove = (e: MouseEvent) => {
-            const dx = ((e.clientX - startX) / r.width) * pageSize[0]
-            const dy = ((e.clientY - startY) / r.height) * pageSize[1]
-            const nb: BBox = [bx0, by0, Math.max(bx0 + 8, bx1 + dx), Math.max(by0 + 8, by1 + dy)]
-            const p = bboxToPercent(nb, pageSize)
-            el.style.width = p.width
-            el.style.height = p.height
-            ;(el as HTMLButtonElement & { _draftBBox?: BBox })._draftBBox = nb
-          }
-          const onUp = () => {
-            window.removeEventListener('mousemove', onMove)
-            window.removeEventListener('mouseup', onUp)
-            const draft = (el as HTMLButtonElement & { _draftBBox?: BBox })._draftBBox
-            if (draft) onBoxBBoxCommit(box.id, draft)
-          }
-          window.addEventListener('mousemove', onMove)
-          window.addEventListener('mouseup', onUp)
-        })
-        el.appendChild(handle)
-      }
-
+      el.addEventListener('mouseenter', () => onHover(box.id))
+      el.addEventListener('mouseleave', () => onHover(null))
       el.appendChild(label)
       layer.appendChild(el)
     }
@@ -473,36 +212,26 @@ function PdfPages({
   scrollParentRef,
   onPageCount,
   onCurrentPage,
+  onPageThumbnail,
   goToPageRef,
   layoutBoxes,
   middle,
   hoverBoxId,
   hoverSegId,
   onHoverBox,
-  editMode = false,
-  selectedBoxId = null,
-  drawMode = false,
-  onSelectBox,
-  onBoxBBoxCommit,
-  onDrawComplete,
 }: {
   blob: Blob
   zoom: number
   scrollParentRef: React.RefObject<HTMLDivElement | null>
   onPageCount?: (n: number) => void
   onCurrentPage?: (n: number) => void
+  onPageThumbnail?: (page: number, url: string) => void
   goToPageRef: React.MutableRefObject<((page: number) => void) | null>
   layoutBoxes?: LayoutBox[]
   middle?: MiddleJson | null
   hoverBoxId?: string | null
   hoverSegId?: string | null
   onHoverBox?: (id: string | null) => void
-  editMode?: boolean
-  selectedBoxId?: string | null
-  drawMode?: boolean
-  onSelectBox?: (id: string | null) => void
-  onBoxBBoxCommit?: (id: string, bbox: BBox) => void
-  onDrawComplete?: (pageIndex: number, bbox: BBox) => void
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string | null>(null)
@@ -514,48 +243,22 @@ function PdfPages({
   layoutBoxesRef.current = layoutBoxes
   const middleRef = useRef(middle ?? null)
   middleRef.current = middle ?? null
-  const editRef = useRef({
-    editMode,
-    selectedBoxId,
-    drawMode,
-    onSelectBox,
-    onBoxBBoxCommit,
-    onDrawComplete,
-  })
-  editRef.current = {
-    editMode,
-    selectedBoxId,
-    drawMode,
-    onSelectBox,
-    onBoxBBoxCommit,
-    onDrawComplete,
-  }
+  const highlightRef = useRef({ hoverBoxId, hoverSegId })
+  highlightRef.current = { hoverBoxId, hoverSegId }
 
-  const syncOverlays = useCallback(() => {
+  const syncOverlays = useCallback((pages: HTMLElement[] = pageElsRef.current) => {
     const boxes = layoutBoxesRef.current ?? []
-    const ed = editRef.current
-    paintOverlays(pageElsRef.current, boxes, middleRef.current, {
-      onHover: (id) => hoverRef.current?.(id),
-      editMode: ed.editMode,
-      selectedBoxId: ed.selectedBoxId,
-      drawMode: ed.drawMode,
-      onSelectBox: ed.onSelectBox,
-      onBoxBBoxCommit: ed.onBoxBBoxCommit,
-      onDrawComplete: ed.onDrawComplete,
-    })
-    for (const wrap of pageElsRef.current) {
-      const layer = wrap.querySelector<HTMLElement>('[data-overlay-layer]')
-      if (!layer) continue
-      layer.style.pointerEvents = boxes.length || ed.editMode ? 'auto' : 'none'
-      for (const child of Array.from(layer.children)) {
-        ;(child as HTMLElement).style.pointerEvents = 'auto'
-      }
-    }
+    paintOverlays(pages, boxes, middleRef.current, (id) => hoverRef.current?.(id))
+    const { hoverBoxId: boxId, hoverSegId: segId } = highlightRef.current
+    if (boxId || segId) updateOverlayHighlight(pages, boxId ?? null, segId ?? null)
   }, [])
 
   useEffect(() => {
     let cancelled = false
     let pdfDoc: { destroy: () => Promise<void> } | null = null
+    const thumbnail = onPageThumbnail ? document.createElement('canvas') : null
+    const thumbnailContext = thumbnail?.getContext('2d', { alpha: false })
+    const thumbnailUrls: string[] = []
 
     ;(async () => {
       setLoading(true)
@@ -581,7 +284,7 @@ function PdfPages({
         hostRef.current.innerHTML = ''
         pageElsRef.current = []
 
-        const cssWidth = Math.min(hostRef.current.clientWidth || 640, 860)
+        const rasterWidth = Math.min(Math.max(hostRef.current.clientWidth, 640), MAX_PREVIEW_WIDTH)
         // Screen preview scale — far cheaper than previous print-intent 3–4× DPR
         const dpr = window.devicePixelRatio || 1
         const outputScale = Math.min(Math.max(dpr, 1.25), 2)
@@ -590,12 +293,9 @@ function PdfPages({
           if (cancelled || !hostRef.current) return
           const page = await doc.getPage(i)
           const base = page.getViewport({ scale: 1 })
-          const cssScale = cssWidth / base.width
-          const cssW = Math.floor(base.width * cssScale)
-          const cssH = Math.floor(base.height * cssScale)
 
           const maxEdge = 4096
-          let scale = cssScale * outputScale
+          let scale = (rasterWidth / base.width) * outputScale
           let viewport = page.getViewport({ scale })
           if (viewport.width > maxEdge || viewport.height > maxEdge) {
             scale *= maxEdge / Math.max(viewport.width, viewport.height)
@@ -609,22 +309,19 @@ function PdfPages({
 
           const frame = document.createElement('div')
           frame.dataset.pageFrame = '1'
-          frame.className = 'relative inline-block max-w-full'
-          frame.style.width = `${cssW}px`
+          // The viewport sets the aspect ratio, while CSS sizes both layers with the frame.
+          frame.className = 'relative w-full'
+          frame.style.aspectRatio = `${base.width} / ${base.height}`
 
           const canvas = document.createElement('canvas')
           canvas.width = Math.floor(viewport.width)
           canvas.height = Math.floor(viewport.height)
-          canvas.style.width = `${cssW}px`
-          canvas.style.height = `${cssH}px`
-          canvas.className = 'block max-w-full bg-white'
+          canvas.className = 'absolute inset-0 block h-full w-full bg-white'
           canvas.style.imageRendering = 'auto'
 
           const overlay = document.createElement('div')
           overlay.dataset.overlayLayer = '1'
           overlay.className = 'pointer-events-none absolute inset-0'
-          overlay.style.width = `${cssW}px`
-          overlay.style.height = `${cssH}px`
           overlay.style.pointerEvents = 'none'
 
           const ctx = canvas.getContext('2d', {
@@ -651,23 +348,31 @@ function PdfPages({
           wrap.appendChild(frame)
           hostRef.current?.appendChild(wrap)
           pageElsRef.current.push(wrap)
-        }
+          syncOverlays([wrap])
 
-        const paint = () => {
-          syncOverlays()
+          if (thumbnail && thumbnailContext && onPageThumbnail) {
+            // Reduce the finished page raster, keeping annotations and zoom out of thumbnails.
+            const scale = 144 / Math.max(canvas.width, canvas.height)
+            thumbnail.width = Math.max(1, Math.round(canvas.width * scale))
+            thumbnail.height = Math.max(1, Math.round(canvas.height * scale))
+            thumbnailContext.imageSmoothingQuality = 'high'
+            thumbnailContext.drawImage(canvas, 0, 0, thumbnail.width, thumbnail.height)
+            thumbnail.toBlob((image) => {
+              if (cancelled || !image) return
+              const url = URL.createObjectURL(image)
+              thumbnailUrls.push(url)
+              onPageThumbnail(i, url)
+            }, 'image/webp', 0.9)
+          }
         }
 
         // First page ASAP, then the rest — avoids long full-doc lock
         await renderPage(1)
-        if (!cancelled) {
-          setLoading(false)
-          paint()
-        }
+        if (!cancelled) setLoading(false)
 
         for (let i = 2; i <= doc.numPages; i++) {
           if (cancelled) break
           await renderPage(i)
-          if (!cancelled) paint()
         }
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : 'PDF 预览失败')
@@ -678,82 +383,97 @@ function PdfPages({
 
     return () => {
       cancelled = true
+      for (const url of thumbnailUrls) URL.revokeObjectURL(url)
       void pdfDoc?.destroy().catch(() => undefined)
       if (hostRef.current) hostRef.current.innerHTML = ''
       pageElsRef.current = []
     }
-  }, [blob, onPageCount, onCurrentPage, syncOverlays])
+  }, [blob, onPageCount, onCurrentPage, onPageThumbnail, syncOverlays])
 
   // Paint / refresh layout boxes after pages exist / boxes change / edit state
   useEffect(() => {
-    if (loading) return
     syncOverlays()
   }, [
-    loading,
     layoutBoxes,
     middle,
-    editMode,
-    selectedBoxId,
-    drawMode,
     syncOverlays,
   ])
 
   // Hover highlight without rebuilding boxes (view mode only)
   useEffect(() => {
-    if (loading || editMode) return
+    if (loading) return
     updateOverlayHighlight(pageElsRef.current, hoverBoxId ?? null, hoverSegId ?? null)
-  }, [loading, hoverBoxId, hoverSegId, layoutBoxes, editMode])
+  }, [loading, hoverBoxId, hoverSegId, layoutBoxes])
 
   // Scroll → update current page
   useEffect(() => {
     const root = scrollParentRef.current
     if (!root || loading) return
 
+    let frame = 0
     const update = () => {
+      frame = 0
       const pages = pageElsRef.current
       if (!pages.length) return
       const rootRect = root.getBoundingClientRect()
+      if (!rootRect.height) return
       const anchor = rootRect.top + rootRect.height * 0.28
-      let best = 1
-      let bestDist = Number.POSITIVE_INFINITY
-      for (const el of pages) {
-        const r = el.getBoundingClientRect()
-        const mid = (r.top + r.bottom) / 2
-        const dist = Math.abs(mid - anchor)
-        const page = Number(el.dataset.page || 1)
-        if (dist < bestDist) {
-          bestDist = dist
-          best = page
-        }
+      // Page centers are ordered, so only the nearest two need to be compared.
+      const center = (index: number) => {
+        const rect = pages[index].getBoundingClientRect()
+        return (rect.top + rect.bottom) / 2
       }
-      onCurrentPage?.(best)
+      let left = 0
+      let right = pages.length - 1
+      while (left < right) {
+        const mid = (left + right) >>> 1
+        if (center(mid) < anchor) left = mid + 1
+        else right = mid
+      }
+      const nearest = left > 0 && Math.abs(center(left - 1) - anchor) <= Math.abs(center(left) - anchor) ? left - 1 : left
+      onCurrentPage?.(Number(pages[nearest].dataset.page))
     }
 
     update()
-    root.addEventListener('scroll', update, { passive: true })
-    return () => root.removeEventListener('scroll', update)
+    const onScroll = () => {
+      if (!frame) frame = window.requestAnimationFrame(update)
+    }
+    root.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      root.removeEventListener('scroll', onScroll)
+      window.cancelAnimationFrame(frame)
+    }
   }, [loading, scrollParentRef, onCurrentPage])
 
   // Expose goToPage
   useEffect(() => {
     goToPageRef.current = (page: number) => {
       const el = pageElsRef.current.find((n) => Number(n.dataset.page) === page)
-      el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      const root = scrollParentRef.current
+      if (!el || !root) return
+      const top = root.scrollTop + el.getBoundingClientRect().top - root.getBoundingClientRect().top - 12
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      root.scrollTo({ top, behavior: reduceMotion ? 'instant' : 'smooth' })
       onCurrentPage?.(page)
     }
     return () => {
       goToPageRef.current = null
     }
-  }, [goToPageRef, onCurrentPage, loading])
+  }, [goToPageRef, onCurrentPage, scrollParentRef])
 
   return (
-    <div className="px-5 py-4">
-      {loading && <p className="text-[15px] text-[#9aa0b8]">渲染预览…</p>}
-      {error && <p className="text-[15px] text-ink-soft">{error}</p>}
+    <div className="px-3 py-3">
+      {loading && <p className="text-[12px] text-[#858993]">正在生成预览…</p>}
+      {error && (
+        <div className="mx-auto mt-8 max-w-sm rounded-md border border-[#efc9c3] bg-[#fff7f5] px-4 py-3 text-center" title={error}>
+          <p className="text-[12px] font-semibold text-[#9f3e32]">无法加载 PDF 预览</p>
+          <p className="mt-1 text-[11px] text-[#7d625e]">请关闭并重新启动桌面程序后再试。</p>
+        </div>
+      )}
       <div
         ref={hostRef}
-        className="mx-auto w-full max-w-[860px] origin-top"
-        style={{ zoom: zoom / 100 }}
+        className="mx-auto"
+        style={{ width: `${zoom}%`, maxWidth: MAX_PREVIEW_WIDTH * zoom / 100 }}
       />
     </div>
   )
@@ -766,36 +486,26 @@ export function FilePreview({
   scrollParentRef,
   onPageCount,
   onCurrentPage,
+  onPageThumbnail,
   goToPageRef,
   layoutBoxes,
   middle,
   hoverBoxId,
   hoverSegId,
   onHoverBox,
-  editMode,
-  selectedBoxId,
-  drawMode,
-  onSelectBox,
-  onBoxBBoxCommit,
-  onDrawComplete,
 }: {
   item: UploadItem
   zoom: number
   scrollParentRef: React.RefObject<HTMLDivElement | null>
   onPageCount?: (n: number | null) => void
   onCurrentPage?: (n: number) => void
+  onPageThumbnail?: (page: number, url: string) => void
   goToPageRef: React.MutableRefObject<((page: number) => void) | null>
   layoutBoxes?: LayoutBox[]
   middle?: MiddleJson | null
   hoverBoxId?: string | null
   hoverSegId?: string | null
   onHoverBox?: (id: string | null) => void
-  editMode?: boolean
-  selectedBoxId?: string | null
-  drawMode?: boolean
-  onSelectBox?: (id: string | null) => void
-  onBoxBBoxCommit?: (id: string, bbox: BBox) => void
-  onDrawComplete?: (pageIndex: number, bbox: BBox) => void
 }) {
   const [text, setText] = useState<string | null>(null)
   const [blob, setBlob] = useState<Blob | null>(null)
@@ -875,18 +585,13 @@ export function FilePreview({
         scrollParentRef={scrollParentRef}
         onPageCount={onPageCount}
         onCurrentPage={onCurrentPage}
+        onPageThumbnail={onPageThumbnail}
         goToPageRef={goToPageRef}
         layoutBoxes={layoutBoxes}
         middle={middle}
         hoverBoxId={hoverBoxId}
         hoverSegId={hoverSegId}
         onHoverBox={onHoverBox}
-        editMode={editMode}
-        selectedBoxId={selectedBoxId}
-        drawMode={drawMode}
-        onSelectBox={onSelectBox}
-        onBoxBBoxCommit={onBoxBBoxCommit}
-        onDrawComplete={onDrawComplete}
       />
     )
   }
@@ -905,24 +610,33 @@ export function FilePreview({
   return null
 }
 
-function modeIcon(mode: ParseConfigValue['mode']) {
-  if (mode === 'pipeline') return <Layers size={18} className="text-[#4f46e5]" />
-  if (mode === 'remote') return <Cloud size={18} className="text-[#4f46e5]" />
-  return <Cpu size={18} className="text-[#4f46e5]" />
-}
-
 type Phase = 'config' | 'running' | 'result'
 
-export default function ParseWorkspace({ item }: { item: UploadItem }) {
-  const { busyId, parseLayout, translateOneClick, setSelectedId } = useUploads()
+export default function ParseWorkspace({ item, onBack }: { item: UploadItem; onBack: () => void }) {
+  const { busyId, parseLayout, translateOneClick } = useUploads()
+  const container = useRef<HTMLDivElement>(null)
+  const [stacked, setStacked] = useState(false)
+
+  useEffect(() => {
+    const element = container.current
+    if (!element) return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setStacked(entry.contentRect.width < 720)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
   const [msg, setMsg] = useState<string | null>(null)
   const [pageCount, setPageCount] = useState(0)
   const [currentPage, setCurrentPage] = useState(1)
+  const [pageThumbnails, setPageThumbnails] = useState<Record<number, string>>({})
+  const [thumbnailRailCollapsed, setThumbnailRailCollapsed] = useState(false)
+  const pageNavRef = useRef<HTMLElement>(null)
+  const pdf = extOf(item.filename) === 'pdf'
+  const [previewZoom, setPreviewZoom] = useState(100)
   const scrollRef = useRef<HTMLDivElement>(null)
   const goToPageRef = useRef<((page: number) => void) | null>(null)
-  const [config, setConfig] = useState<ParseConfigValue>({
-    mode: 'pipeline',
-  })
+  const [parseMode, setParseMode] = useState<ParseMode>('pipeline')
   const [phase, setPhase] = useState<Phase>('config')
   const [taskId, setTaskId] = useState<string | null>(null)
   const [markdown, setMarkdown] = useState('')
@@ -939,27 +653,16 @@ export default function ParseWorkspace({ item }: { item: UploadItem }) {
     ratio?: number
     message?: string
   } | null>(null)
-  const [editMode, setEditMode] = useState(false)
-  const [drawMode, setDrawMode] = useState(false)
-  const [selectedBoxId, setSelectedBoxId] = useState<string | null>(null)
-  const [draftMiddle, setDraftMiddle] = useState<MiddleJson | null>(null)
-  const [draftContentList, setDraftContentList] = useState<ContentListItem[] | null>(null)
-  const [savingLayout, setSavingLayout] = useState(false)
-  const [drawType, setDrawType] = useState('text')
   /** Avoid re-fetching the same bound task after runParse / restore. */
   const boundShownRef = useRef<string | null>(null)
   const busy = busyId === item.upload_id || phase === 'running'
-  const currentOpt = PARSE_MODE_OPTIONS.find((o) => o.mode === config.mode) ?? PARSE_MODE_OPTIONS[1]
   const remoteServerUrl =
     (import.meta.env.VITE_MINERU_SERVER_URL as string | undefined)?.trim() ||
     'http://127.0.0.1:30000'
 
-  const activeMiddle = editMode && draftMiddle ? draftMiddle : middle
-  const activeContentList = editMode && draftContentList ? draftContentList : contentList
-
   const { segments: enSegments, boxes: layoutBoxes } = useMemo(
-    () => buildLinkedLayout(activeContentList, activeMiddle),
-    [activeContentList, activeMiddle],
+    () => buildLinkedLayout(contentList, middle),
+    [contentList, middle],
   )
 
   const zhSegments = useMemo(
@@ -967,7 +670,7 @@ export default function ParseWorkspace({ item }: { item: UploadItem }) {
     [contentListZh, middle, enSegments],
   )
 
-  const activeSegments = editMode ? enSegments : mdView === 'zh' ? zhSegments : enSegments
+  const activeSegments = mdView === 'zh' ? zhSegments : enSegments
 
   const boxById = useMemo(() => {
     const m = new Map<string, LayoutBox>()
@@ -975,12 +678,27 @@ export default function ParseWorkspace({ item }: { item: UploadItem }) {
     return m
   }, [layoutBoxes])
 
-  const selectedBox = selectedBoxId ? boxById.get(selectedBoxId) : undefined
-
   const handlePageCount = useCallback((n: number | null) => {
     setPageCount(n ?? 0)
-    if (!n) setCurrentPage(1)
+    if (!n) {
+      setCurrentPage(1)
+      setPageThumbnails({})
+    }
   }, [])
+
+  const handlePageThumbnail = useCallback((page: number, url: string) => {
+    startTransition(() => setPageThumbnails((previous) => ({ ...previous, [page]: url })))
+  }, [])
+
+  useEffect(() => {
+    const nav = pageNavRef.current
+    const active = nav?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (!nav || !active || !nav.clientHeight) return
+    const viewport = nav.getBoundingClientRect()
+    const page = active.getBoundingClientRect()
+    if (page.top < viewport.top) nav.scrollTop += page.top - viewport.top - 4
+    else if (page.bottom > viewport.bottom) nav.scrollTop += page.bottom - viewport.bottom + 4
+  }, [pageCount, currentPage, thumbnailRailCollapsed])
 
   const clearHover = useCallback(() => {
     setHoverBoxId(null)
@@ -989,7 +707,6 @@ export default function ParseWorkspace({ item }: { item: UploadItem }) {
 
   const onHoverBox = useCallback(
     (id: string | null) => {
-      if (editMode) return
       if (!id) {
         clearHover()
         return
@@ -997,12 +714,11 @@ export default function ParseWorkspace({ item }: { item: UploadItem }) {
       setHoverBoxId(id)
       setHoverSegId(boxById.get(id)?.segmentId ?? null)
     },
-    [boxById, clearHover, editMode],
+    [boxById, clearHover],
   )
 
   const onHoverSegment = useCallback(
     (id: string | null) => {
-      if (editMode) return
       if (!id) {
         clearHover()
         return
@@ -1010,121 +726,8 @@ export default function ParseWorkspace({ item }: { item: UploadItem }) {
       setHoverSegId(id)
       setHoverBoxId(null)
     },
-    [clearHover, editMode],
+    [clearHover],
   )
-
-  const enterEditMode = useCallback(() => {
-    if (!middle || !contentList) {
-      setMsg('暂无版面数据可编辑')
-      return
-    }
-    setDraftMiddle(JSON.parse(JSON.stringify(middle)) as MiddleJson)
-    setDraftContentList(JSON.parse(JSON.stringify(contentList)) as ContentListItem[])
-    setEditMode(true)
-    setDrawMode(false)
-    setSelectedBoxId(null)
-    setMdView('en')
-    clearHover()
-    setMsg('编辑模式：点击选中框，可改类型、拖动、缩放或删除；也可新画框')
-  }, [middle, contentList, clearHover])
-
-  const cancelEditMode = useCallback(() => {
-    setEditMode(false)
-    setDrawMode(false)
-    setSelectedBoxId(null)
-    setDraftMiddle(null)
-    setDraftContentList(null)
-    setMsg(null)
-  }, [])
-
-  const applyDraft = useCallback(
-    (next: { middle: MiddleJson; contentList: ContentListItem[] }) => {
-      setDraftMiddle(next.middle)
-      setDraftContentList(next.contentList)
-    },
-    [],
-  )
-
-  const handleDeleteSelected = useCallback(() => {
-    if (!selectedBoxId || !draftMiddle || !draftContentList) return
-    const next = deleteLayoutBox(draftMiddle, draftContentList, selectedBoxId)
-    applyDraft(next)
-    setSelectedBoxId(null)
-    setMsg('已删除框选，右侧内容已同步更新（保存后写入文件）')
-  }, [selectedBoxId, draftMiddle, draftContentList, applyDraft])
-
-  const handleChangeType = useCallback(
-    (t: string) => {
-      if (!selectedBoxId || !draftMiddle || !draftContentList) return
-      const next = setLayoutBoxType(draftMiddle, draftContentList, selectedBoxId, t)
-      applyDraft(next)
-    },
-    [selectedBoxId, draftMiddle, draftContentList, applyDraft],
-  )
-
-  const handleBoxBBoxCommit = useCallback(
-    (id: string, bbox: BBox) => {
-      if (!draftMiddle || !draftContentList) return
-      applyDraft(setLayoutBoxBBox(draftMiddle, draftContentList, id, bbox))
-    },
-    [draftMiddle, draftContentList, applyDraft],
-  )
-
-  const handleDrawComplete = useCallback(
-    (pageIndex: number, bbox: BBox) => {
-      if (!draftMiddle || !draftContentList) return
-      void (async () => {
-        setDrawMode(false)
-        if (drawType === 'image_body' || drawType === 'image') {
-          if (!taskId) {
-            setMsg('缺少任务 ID，无法保存裁切图片')
-            return
-          }
-          setMsg('正在截取框选区域并同步到右侧…')
-          try {
-            const pdfBlob = await getCachedUploadBlob(item.upload_id)
-            const cropped = await cropPdfPageRegion(pdfBlob, pageIndex, bbox)
-            const uploaded = await uploadTaskImage(taskId, cropped, 'crop.png')
-            const next = addLayoutBox(draftMiddle, draftContentList, pageIndex, bbox, 'image_body', {
-              imgPath: uploaded.img_path,
-            })
-            applyDraft(next)
-            setMsg('已添加图片框，右侧已显示裁切图（记得保存）')
-          } catch (e) {
-            setMsg(e instanceof Error ? e.message : '截取图片失败')
-          }
-          return
-        }
-        const next = addLayoutBox(draftMiddle, draftContentList, pageIndex, bbox, drawType, '')
-        applyDraft(next)
-        setMsg(
-          drawType.includes('caption')
-            ? '已添加文字框（误标 caption 建议直接删除原框）'
-            : '已添加新框（无 OCR 文字时可稍后重译或手改 MD）',
-        )
-      })()
-    },
-    [draftMiddle, draftContentList, drawType, applyDraft, taskId, item.upload_id],
-  )
-
-  // Delete key in edit mode
-  useEffect(() => {
-    if (!editMode) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        const tag = (e.target as HTMLElement)?.tagName
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-        e.preventDefault()
-        handleDeleteSelected()
-      }
-      if (e.key === 'Escape') {
-        if (drawMode) setDrawMode(false)
-        else setSelectedBoxId(null)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [editMode, drawMode, handleDeleteSelected])
 
   const applyArtifacts = useCallback(async (id: string) => {
     const {
@@ -1164,31 +767,6 @@ export default function ParseWorkspace({ item }: { item: UploadItem }) {
       }
     }
   }, [])
-
-  const handleSaveLayout = useCallback(async () => {
-    if (!taskId || !draftMiddle || !draftContentList) return
-    setSavingLayout(true)
-    setMsg('正在保存版面修正…')
-    try {
-      const res = await saveTaskLayout(taskId, draftMiddle, draftContentList)
-      setEditMode(false)
-      setDrawMode(false)
-      setSelectedBoxId(null)
-      setDraftMiddle(null)
-      setDraftContentList(null)
-      boundShownRef.current = null
-      await applyArtifacts(taskId)
-      setMsg(
-        res.zh_stale
-          ? '版面已保存并刷新 Markdown。译文已过期，请重新翻译以更新联动。'
-          : '版面已保存，右侧 Markdown 已更新',
-      )
-    } catch (e) {
-      setMsg(e instanceof Error ? e.message : '保存失败')
-    } finally {
-      setSavingLayout(false)
-    }
-  }, [taskId, draftMiddle, draftContentList, applyArtifacts])
 
   const handleMdViewChange = useCallback(
     async (view: 'en' | 'zh') => {
@@ -1308,8 +886,8 @@ export default function ParseWorkspace({ item }: { item: UploadItem }) {
     boundShownRef.current = null
     try {
       const id = await parseLayout(item.upload_id, {
-        parse_backend: modeToBackend(config.mode),
-        server_url: config.mode === 'remote' ? remoteServerUrl : null,
+        parse_backend: modeToBackend(parseMode),
+        server_url: parseMode === 'remote' ? remoteServerUrl : null,
       })
       setTaskId(id)
       setMsg(`任务已提交：${id.slice(0, 8)}… 等待 MinerU 完成`)
@@ -1347,8 +925,8 @@ export default function ParseWorkspace({ item }: { item: UploadItem }) {
     try {
       const id = await translateOneClick(item.upload_id, {
         task_id: taskId,
-        parse_backend: modeToBackend(config.mode),
-        server_url: config.mode === 'remote' ? remoteServerUrl : null,
+        parse_backend: modeToBackend(parseMode),
+        server_url: parseMode === 'remote' ? remoteServerUrl : null,
       })
       const done = await pollTask(id, {
         intervalMs: 1200,
@@ -1394,220 +972,140 @@ export default function ParseWorkspace({ item }: { item: UploadItem }) {
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
-      className="relative flex min-h-0 flex-1 overflow-hidden rounded-3xl bg-white"
+      ref={container}
+      className="relative flex min-h-0 flex-1 overflow-hidden bg-white"
     >
-      <section className="flex min-h-0 w-[52%] flex-col bg-white">
+      <ResizablePanelGroup orientation={stacked ? 'vertical' : 'horizontal'} className="min-h-0 min-w-0 flex-1">
+      <ResizablePanel id="parse-source" defaultSize="52" minSize="24" className="min-h-0 min-w-0 overflow-hidden">
+      <section className="ks-parse-preview flex h-full min-h-0 flex-col bg-white">
         <PreviewToolbar
-          title={phase === 'result' ? (editMode ? '框选编辑' : '版面框选') : '原文件'}
+          title={phase === 'result' ? undefined : '原文件'}
           currentPage={currentPage}
           pageCount={pageCount}
-          boxCount={phase === 'result' ? layoutBoxes.length : undefined}
+          zoom={previewZoom}
+          onZoomChange={setPreviewZoom}
           onPrev={() => goToPageRef.current?.(Math.max(1, currentPage - 1))}
           onNext={() => goToPageRef.current?.(Math.min(pageCount || 1, currentPage + 1))}
-          onBack={() => setSelectedId(null)}
-          editMode={editMode}
-          onToggleEdit={
-            phase === 'result'
-              ? () => {
-                  if (editMode) cancelEditMode()
-                  else enterEditMode()
-                }
-              : undefined
-          }
-          drawMode={drawMode}
-          onToggleDraw={() => setDrawMode((v) => !v)}
-          selectedBoxId={selectedBoxId}
-          selectedType={selectedBox?.type || drawType}
-          drawType={drawType}
-          onChangeType={(t) => {
-            if (selectedBoxId) handleChangeType(t)
-            else setDrawType(t)
-          }}
-          onDeleteSelected={handleDeleteSelected}
-          onSaveEdit={() => void handleSaveLayout()}
-          onCancelEdit={cancelEditMode}
-          saving={savingLayout}
+          onBack={onBack}
         />
-        <div ref={scrollRef} className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto bg-white">
-          <FilePreview
-            item={item}
-            zoom={100}
-            scrollParentRef={scrollRef}
-            onPageCount={handlePageCount}
-            onCurrentPage={setCurrentPage}
-            goToPageRef={goToPageRef}
-            layoutBoxes={phase === 'result' ? layoutBoxes : undefined}
-            middle={phase === 'result' ? activeMiddle : null}
-            hoverBoxId={phase === 'result' && !editMode ? hoverBoxId : null}
-            hoverSegId={phase === 'result' && !editMode ? hoverSegId : null}
-            onHoverBox={onHoverBox}
-            editMode={editMode}
-            selectedBoxId={selectedBoxId}
-            drawMode={drawMode}
-            onSelectBox={setSelectedBoxId}
-            onBoxBBoxCommit={handleBoxBBoxCommit}
-            onDrawComplete={handleDrawComplete}
-          />
-        </div>
-      </section>
-
-      <div className="w-px shrink-0 self-stretch bg-gradient-to-b from-transparent via-[#eceef6] to-transparent" />
-
-      <section className="flex min-h-0 w-[48%] flex-col overflow-hidden bg-[#fafbfe]">
-        {phase === 'result' ? (
-          <>
-            <div className="flex shrink-0 items-center gap-2 px-5 pt-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setPhase('config')
-                  clearHover()
-                }}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-semibold text-[#4f46e5] transition hover:bg-white"
+        <ResizablePanelGroup orientation="horizontal" className="ks-parse-preview-layout min-h-0 flex-1" resizeTargetMinimumSize={{ fine: 12, coarse: 22 }}>
+          {(pdf || pageCount > 0) && (
+            <ResizablePanel
+              defaultSize={pdf ? 52 : 44}
+              minSize={pdf ? 0 : 44}
+              maxSize={pdf ? 82 : 44}
+              collapsible={pdf}
+              groupResizeBehavior="preserve-pixel-size"
+              className="overflow-hidden bg-white"
+              onResize={({ inPixels }) => setThumbnailRailCollapsed(pdf && inPixels < 4)}
+            >
+              <aside
+                ref={pageNavRef}
+                aria-label="页码导航"
+                aria-hidden={thumbnailRailCollapsed || undefined}
+                inert={thumbnailRailCollapsed}
+                className={`scrollbar-hidden h-full overflow-x-hidden overflow-y-auto bg-white px-1 py-2 ${pdf ? '' : 'border-r border-[#d9dce3]'}`}
               >
-                <ArrowLeft size={14} />
-                重新配置
-              </button>
-              {taskId && (
-                <span className="font-mono text-[11px] text-[#9aa0b8]">{taskId.slice(0, 12)}…</span>
-              )}
-            </div>
-            <div className="min-h-0 flex-1">
-              <MarkdownPanel
-                markdown={markdown}
-                zhMarkdown={zhMarkdown}
-                segments={activeSegments}
-                taskId={taskId}
-                filename={item.filename}
-                hoverId={hoverSegId}
-                onHoverSegment={onHoverSegment}
-                onTranslate={() => void handleTranslate()}
-                translating={translating}
-                linkingZh={linkingZh}
-                translateProgress={translateProgress}
-                mdView={mdView}
-                onMdViewChange={(v) => void handleMdViewChange(v)}
-              />
-              {msg && phase === 'result' && !translating && !linkingZh && (
-                <p className="px-5 pb-3 text-center text-[12px] text-[#6a70a0]">{msg}</p>
-              )}
-            </div>
-          </>
-        ) : (
-          <div className="scrollbar-hidden mx-auto flex w-full max-w-lg flex-1 flex-col justify-center overflow-y-auto px-7 py-6">
-            <div className="flex items-end justify-between gap-3">
-              <div>
-                <h2 className="font-display text-[22px] text-ink">解析配置</h2>
-                <p className="mt-1 text-[13px] text-ink-soft">
-                  {phase === 'running' ? '正在版面分析，完成后左侧绘制框选、右侧展示 Markdown' : '悬浮选项可查看说明'}
-                </p>
-              </div>
-              {pageCount > 0 && (
-                <span className="rounded-full bg-white px-3 py-1 text-[12px] font-semibold text-[#4f46e5]">
-                  共 {pageCount} 页
-                </span>
-              )}
-            </div>
-
-            <div className="mt-4 rounded-2xl bg-white px-4 py-1 shadow-[0_1px_0_rgba(30,42,82,0.04)]">
-              <ParseConfigPanel
-                value={config}
-                onChange={setConfig}
-              />
-            </div>
-
-            <div className="mt-4 rounded-2xl border border-[#eceef6] bg-white p-4">
-              <div className="flex items-start gap-3">
-                <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#eef0fb]">
-                  {phase === 'running' ? (
-                    <Loader2 size={18} className="animate-spin text-[#4f46e5]" />
-                  ) : (
-                    modeIcon(config.mode)
-                  )}
-                </span>
-                <div className="min-w-0">
-                  <p className="text-[14px] font-bold text-ink">
-                    {phase === 'running' ? '版面分析进行中' : currentOpt.label}
-                    {phase !== 'running' && currentOpt.recommended ? (
-                      <span className="ml-2 rounded-md bg-[#7c3aed]/10 px-1.5 py-0.5 text-[11px] font-bold text-[#7c3aed]">
-                        推荐
+                {Array.from({ length: pageCount }, (_, index) => index + 1).map((page) => (
+                  <button
+                    key={page}
+                    type="button"
+                    title={`第 ${page} 页`}
+                    aria-label={`第 ${page} 页`}
+                    aria-current={currentPage === page ? 'page' : undefined}
+                    onClick={() => goToPageRef.current?.(page)}
+                    className={`mb-1 flex w-full items-center justify-center rounded-md border text-[10px] tabular-nums transition-colors ${pdf ? 'flex-col gap-0.5 px-0.5 py-1' : 'h-8'} ${
+                      currentPage === page
+                        ? 'border-[#8277e7] bg-[#f4f1fe] font-semibold text-[#4f46e5]'
+                        : 'border-transparent bg-white text-[#696e7c] hover:border-[#e2deef] hover:bg-[#f7f6fb]'
+                    }`}
+                  >
+                    {pdf && (
+                      <span className="block h-12 w-full max-w-10 overflow-hidden rounded-sm bg-[#f3f4f8]">
+                        {pageThumbnails[page] && <img src={pageThumbnails[page]} alt="" decoding="async" loading="lazy" className="block h-full w-full object-contain" />}
                       </span>
-                    ) : null}
-                  </p>
-                  <p className="mt-1.5 text-[13px] leading-relaxed text-ink-soft">
-                    {phase === 'running'
-                      ? '请保持 MinerU API（:8000）与 BFF（:8080）运行。完成后自动进入结果视图。'
-                      : currentOpt.tip}
-                  </p>
-                  <p className="mt-2 font-mono text-[12px] text-[#9aa0b8]">
-                    backend: {modeToBackend(config.mode)}
-                  </p>
-                </div>
-              </div>
+                    )}
+                    {page}
+                  </button>
+                ))}
+              </aside>
+            </ResizablePanel>
+          )}
+          {pdf && (
+            <ResizableHandle
+              aria-label="调整 PDF 缩略图栏宽度"
+              title="左右拖动调整宽度，拖到左侧边缘可收起"
+              className="!w-[3px] bg-[#e3e5ed] hover:bg-[#a59aee] data-[separator=active]:bg-[#8b7cde]"
+            />
+          )}
+          <ResizablePanel minSize="0%" className="min-w-0 overflow-hidden">
+            <div
+              ref={scrollRef}
+              role="region"
+              aria-label="原文件预览"
+              tabIndex={0}
+              className="scrollbar-hidden h-full min-w-0 overflow-auto bg-white focus-visible:-outline-offset-2"
+            >
+              <FilePreview
+                item={item}
+                zoom={previewZoom}
+                scrollParentRef={scrollRef}
+                onPageCount={handlePageCount}
+                onCurrentPage={setCurrentPage}
+                onPageThumbnail={handlePageThumbnail}
+                goToPageRef={goToPageRef}
+                layoutBoxes={phase === 'result' ? layoutBoxes : undefined}
+                middle={phase === 'result' ? middle : null}
+                hoverBoxId={phase === 'result' ? hoverBoxId : null}
+                hoverSegId={phase === 'result' ? hoverSegId : null}
+                onHoverBox={onHoverBox}
+              />
             </div>
-
-            <div className="mt-4 grid grid-cols-2 gap-3">
-              <div className="rounded-2xl bg-white px-4 py-3">
-                <p className="text-[12px] font-semibold text-[#9aa0b8]">文件</p>
-                <p className="mt-1 truncate text-[14px] font-semibold text-ink">{item.filename}</p>
-              </div>
-              <div className="rounded-2xl bg-white px-4 py-3">
-                <p className="text-[12px] font-semibold text-[#9aa0b8]">规模</p>
-                <p className="mt-1 text-[14px] font-semibold text-ink">
-                  {formatBytes(item.size)}
-                  {pageCount > 0 ? ` · ${pageCount} 页` : ''}
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-5 flex flex-col items-stretch gap-2">
-              {phase === 'config' &&
-                item.last_task_id &&
-                (item.pipeline_stage === 'parsed' ||
-                  item.pipeline_stage === 'completed' ||
-                  item.last_status === 'done') && (
-                <button
-                  type="button"
-                  onClick={() => void openSavedResult()}
-                  className="w-full rounded-xl border border-[#dfe3f5] bg-white px-8 py-3 text-[14px] font-semibold text-[#4f46e5] transition hover:bg-[#f3f4fb]"
-                >
-                  {item.pipeline_stage === 'completed' || item.has_zh
-                    ? '查看已完成结果'
-                    : '查看已有解析结果'}
-                </button>
-              )}
-              <motion.button
-                type="button"
-                whileHover={{ y: -2, boxShadow: '0 10px 28px rgba(99,68,229,0.35)' }}
-                whileTap={{ scale: 0.97 }}
-                disabled={busy}
-                onClick={() => void runParse()}
-                className="btn-shine flex w-full items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-[#4f46e5] to-[#7c3aed] px-8 py-3.5 text-[16px] font-bold text-white shadow-[0_6px_20px_rgba(99,68,229,0.28)] disabled:opacity-60"
-              >
-                {phase === 'running' ? (
-                  <>
-                    <Loader2 size={18} className="animate-spin" />
-                    分析中…
-                  </>
-                ) : item.pipeline_stage === 'parsed' ||
-                  item.pipeline_stage === 'completed' ||
-                  item.last_status === 'done' ? (
-                  <>
-                    <ScanSearch size={18} />
-                    重新版面分析
-                  </>
-                ) : (
-                  <>
-                    <ScanSearch size={18} />
-                    开始版面分析
-                  </>
-                )}
-              </motion.button>
-              {msg && <p className="text-center text-[13px] text-[#6a70a0]">{msg}</p>}
-            </div>
-          </div>
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </section>
+      </ResizablePanel>
+      <ResizableHandle aria-label="调整原文件和解析结果的大小" className="bg-[#dce0eb] hover:bg-[#aaa6df]" />
+      <ResizablePanel id="parse-result" minSize="24" className="min-h-0 min-w-0 overflow-hidden">
+      <section className="flex h-full min-h-0 flex-col overflow-hidden bg-white">
+        {phase === 'result' ? (
+          <MarkdownPanel
+            markdown={markdown}
+            zhMarkdown={zhMarkdown}
+            segments={activeSegments}
+            taskId={taskId}
+            filename={item.filename}
+            onReconfigure={() => {
+              setPhase('config')
+              setMsg(null)
+              clearHover()
+            }}
+            hoverId={hoverSegId}
+            onHoverSegment={onHoverSegment}
+            onTranslate={() => void handleTranslate()}
+            translating={translating}
+            linkingZh={linkingZh}
+            translateProgress={translateProgress}
+            mdView={mdView}
+            onMdViewChange={(v) => void handleMdViewChange(v)}
+            message={msg}
+          />
+        ) : (
+          <ParseConfigPanel
+            item={item}
+            mode={parseMode}
+            onChange={setParseMode}
+            pageCount={pageCount}
+            running={phase === 'running'}
+            busy={busy}
+            message={msg}
+            onParse={() => void runParse()}
+            onOpenSavedResult={() => void openSavedResult()}
+          />
         )}
       </section>
+      </ResizablePanel>
+      </ResizablePanelGroup>
     </motion.div>
   )
 }

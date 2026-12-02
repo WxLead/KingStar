@@ -64,6 +64,10 @@ class FavoritePut(BaseModel):
     favorited: bool = True
 
 
+class ArchiveItemBody(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+
+
 class AnnotationsPut(BaseModel):
     items: list[Any] = Field(default_factory=list)
     updated_at: int | None = None
@@ -149,6 +153,34 @@ def put_notes(upload_id: str, body: NotePut) -> dict[str, Any]:
     return doc
 
 
+@router.delete("/uploads/{upload_id}/notes")
+def delete_notes(upload_id: str) -> dict[str, bool]:
+    store.delete_note(upload_id)
+    _reindex_safe(upload_id)
+    return {"deleted": True}
+
+
+@router.get("/archive")
+def list_archive() -> dict[str, Any]:
+    return {"items": store.list_archived_items()}
+
+
+@router.post("/archive/{kind}/{item_id}")
+def archive_item(kind: str, item_id: str, body: ArchiveItemBody) -> dict[str, Any]:
+    if kind not in {"paper", "note"}:
+        raise HTTPException(status_code=400, detail="unsupported archive kind")
+    return store.archive_item(kind, item_id, body.title.strip())
+
+
+@router.delete("/archive/{kind}/{item_id}")
+def restore_item(kind: str, item_id: str) -> dict[str, bool]:
+    if kind not in {"paper", "note"}:
+        raise HTTPException(status_code=400, detail="unsupported archive kind")
+    if not store.restore_item(kind, item_id):
+        raise HTTPException(status_code=404, detail="archive item not found")
+    return {"ok": True}
+
+
 @router.get("/uploads/{upload_id}/annotations")
 def get_annotations(upload_id: str) -> dict[str, Any]:
     return store.get_annotations(upload_id)
@@ -162,7 +194,7 @@ def put_annotations(upload_id: str, body: AnnotationsPut) -> dict[str, Any]:
 @router.get("/uploads/{upload_id}/library")
 def get_library(upload_id: str) -> dict[str, Any]:
     paper = store.get_paper(upload_id)
-    note = store.get_note(upload_id)
+    note = None if upload_id in store.archived_ids("note") else store.get_note(upload_id)
     base = paper or {
         "upload_id": upload_id,
         "title": None,

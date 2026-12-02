@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
@@ -23,8 +24,6 @@ type UploadsContextValue = {
   loading: boolean
   error: string | null
   busyId: string | null
-  selectedId: string | null
-  setSelectedId: (id: string | null) => void
   refresh: () => Promise<void>
   upload: (file: File) => Promise<UploadItem>
   /** Fetch PDF from arXiv / DOI / direct URL into the library. */
@@ -48,17 +47,28 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const latestAppliedRequest = useRef(0)
+  const requestCounter = useRef(0)
+  const itemsSnapshot = useRef('[]')
 
   const refresh = useCallback(async () => {
+    const request = ++requestCounter.current
     try {
       const data = await listUploads()
-      setItems(data.items)
+      if (request < latestAppliedRequest.current) return
+      latestAppliedRequest.current = request
+      const snapshot = JSON.stringify(data.items)
+      if (snapshot !== itemsSnapshot.current) {
+        itemsSnapshot.current = snapshot
+        setItems(data.items)
+      }
       setError(null)
     } catch (e) {
+      if (request < latestAppliedRequest.current) return
+      latestAppliedRequest.current = request
       setError(e instanceof Error ? e.message : '无法加载文件列表')
     } finally {
-      setLoading(false)
+      if (request === latestAppliedRequest.current) setLoading(false)
     }
   }, [])
 
@@ -84,7 +94,6 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
     async (file: File) => {
       const item = await uploadFile(file)
       await refresh()
-      setSelectedId(item.upload_id)
       return item
     },
     [refresh],
@@ -94,7 +103,6 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
     async (url: string) => {
       const item = await uploadFromUrl(url)
       await refresh()
-      setSelectedId(item.upload_id)
       return item
     },
     [refresh],
@@ -106,13 +114,12 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
       try {
         await deleteUpload(uploadId)
         invalidateUploadBlob(uploadId)
-        if (selectedId === uploadId) setSelectedId(null)
         await refresh()
       } finally {
         setBusyId(null)
       }
     },
-    [refresh, selectedId],
+    [refresh],
   )
 
   const parseLayout = useCallback(
@@ -179,8 +186,6 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
       loading,
       error,
       busyId,
-      selectedId,
-      setSelectedId,
       refresh,
       upload,
       importUrl,
@@ -193,7 +198,6 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
       loading,
       error,
       busyId,
-      selectedId,
       refresh,
       upload,
       importUrl,

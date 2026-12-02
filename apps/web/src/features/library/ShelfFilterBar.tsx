@@ -1,9 +1,8 @@
-import { forwardRef, useEffect, useMemo, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Check,
   ChevronDown,
   Filter,
-  Layers,
   RotateCcw,
   Search,
   Tags,
@@ -11,15 +10,23 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import type { UploadItem } from '@/services/api'
-import { ARRANGE_OPTIONS, paperVenueType, paperYear, type ShelfArrange } from '@/features/library/shelfArrange'
+import { paperVenueType, paperYear } from '@/features/library/shelfArrange'
+
+const scopeOptions = [
+  ['all', '全部'], ['favorites', '收藏'], ['recent', '最近阅读'],
+  ['notes', '含笔记'], ['untranslated', '待翻译'],
+] as const
 
 export type ShelfFilters = {
+  scope: (typeof scopeOptions)[number][0]
   tags: string[]
   venueTypes: string[]
   years: number[]
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- Shared filter model lives beside its UI.
 export const EMPTY_SHELF_FILTERS: ShelfFilters = {
+  scope: 'all',
   tags: [],
   venueTypes: [],
   years: [],
@@ -32,10 +39,12 @@ const VENUE_TYPE_LABEL: Record<string, string> = {
   other: '其他',
 }
 
-export function shelfFiltersActive(f: ShelfFilters): boolean {
-  return f.tags.length > 0 || f.venueTypes.length > 0 || f.years.length > 0
+// eslint-disable-next-line react-refresh/only-export-components -- Shared filter model lives beside its UI.
+export function countShelfFilters(f: ShelfFilters): number {
+  return Number(f.scope !== 'all') + f.tags.length + f.venueTypes.length + f.years.length
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- Shared filter model lives beside its UI.
 export function applyShelfFilters(items: UploadItem[], f: ShelfFilters): UploadItem[] {
   return items.filter((item) => {
     if (f.venueTypes.length > 0) {
@@ -59,59 +68,6 @@ function toggleIn<T>(list: T[], value: T): T[] {
   return list.includes(value) ? list.filter((x) => x !== value) : [...list, value]
 }
 
-const chipBase =
-  'inline-flex h-[30px] items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-semibold tracking-wide transition duration-150'
-
-type MenuTriggerProps = ButtonHTMLAttributes<HTMLButtonElement> & {
-  label: string
-  icon?: ReactNode
-  count?: number
-  open: boolean
-  marked?: boolean
-}
-
-const MenuTrigger = forwardRef<HTMLButtonElement, MenuTriggerProps>(
-  function MenuTrigger(
-    { label, icon, count, open, marked, className, type = 'button', ...props },
-    ref,
-  ) {
-    const active = Boolean(count) || Boolean(marked) || open
-    return (
-      <button
-        ref={ref}
-        type={type}
-        aria-expanded={open}
-        className={cn(
-          chipBase,
-          active
-            ? 'bg-[#4f46e5] text-white shadow-[0_4px_12px_-4px_rgba(79,70,229,0.55)]'
-            : 'bg-white text-[#5a6086] ring-1 ring-[#e3e6f3] hover:bg-[#f7f8fd] hover:text-[#4f46e5] hover:ring-[#cfd3ef]',
-          open && !count && !marked ? 'ring-2 ring-[#c7caf0]' : null,
-          className,
-        )}
-        {...props}
-      >
-        {icon ? <span className="opacity-80">{icon}</span> : null}
-        <span>{label}</span>
-        {count ? (
-          <span
-            className={cn(
-              'min-w-[16px] rounded-md px-1 py-px text-center text-[10px] font-bold tabular-nums leading-none',
-              active ? 'bg-white/20 text-white' : 'bg-[#eef0fb] text-[#4f46e5]',
-            )}
-          >
-            {count}
-          </span>
-        ) : null}
-        <ChevronDown
-          size={12}
-          className={cn('opacity-60 transition duration-200', open && 'rotate-180')}
-        />
-      </button>
-    )
-  },
-)
-
 function OptionRow({
   label,
   hint,
@@ -126,10 +82,8 @@ function OptionRow({
   return (
     <button
       type="button"
-      onClick={(e) => {
-        e.preventDefault()
-        onToggle()
-      }}
+      aria-pressed={checked}
+      onClick={onToggle}
       className={cn(
         'flex w-full items-center gap-2.5 px-3 py-2 text-left transition',
         checked ? 'bg-[#f3f4fc]' : 'hover:bg-[#f8f9fd]',
@@ -153,48 +107,11 @@ function OptionRow({
   )
 }
 
-function MenuHeader({
-  title,
-  onReset,
-  canReset,
-}: {
-  title: string
-  onReset?: () => void
-  canReset?: boolean
-}) {
-  return (
-    <div className="flex items-center gap-1.5 border-b border-[#eef0f6] px-3.5 py-2.5">
-      <Filter size={12} className="text-[#4f46e5]" />
-      <p className="min-w-0 flex-1 text-[12px] font-bold tracking-wide text-[#4a5078]">{title}</p>
-      {onReset ? (
-        <button
-          type="button"
-          title="重置筛选"
-          aria-label="重置筛选"
-          disabled={!canReset}
-          onClick={onReset}
-          className={cn(
-            'flex h-6 w-6 items-center justify-center rounded-md transition',
-            canReset
-              ? 'text-[#6a70a0] hover:bg-[#f3f4fc] hover:text-[#4f46e5]'
-              : 'cursor-default text-[#c5c9de]',
-          )}
-        >
-          <RotateCcw size={12} />
-        </button>
-      ) : null}
-    </div>
-  )
-}
-
 function SectionTitle({ children }: { children: ReactNode }) {
   return (
     <p className="px-3.5 pb-1 pt-2.5 text-[11px] font-bold tracking-wide text-[#9aa0b8]">{children}</p>
   )
 }
-
-const panelClass =
-  'z-[200] w-[min(16rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-[#e2e5f2] bg-white p-0 text-[#2f3358] shadow-[0_20px_48px_-20px_rgba(35,42,90,0.42)]'
 
 function CombinedFilterPanel({
   facets,
@@ -203,6 +120,7 @@ function CombinedFilterPanel({
   tagQuery,
   setTagQuery,
   filteredTags,
+  showScope,
 }: {
   facets: {
     tags: Array<[string, number]>
@@ -214,9 +132,24 @@ function CombinedFilterPanel({
   tagQuery: string
   setTagQuery: (q: string) => void
   filteredTags: Array<[string, number]>
+  showScope: boolean
 }) {
   return (
     <div className="max-h-[min(24rem,70vh)] overflow-y-auto overscroll-contain pb-1.5 [scrollbar-width:thin]">
+      {showScope && <><SectionTitle>文献范围</SectionTitle>
+      <div role="group" aria-label="文献范围" className="flex flex-wrap gap-1 px-3 pb-1">
+        {scopeOptions.map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={filters.scope === value}
+            onClick={() => onChange({ ...filters, scope: value })}
+            className="rounded-md px-2 py-1 text-[12px] text-[#575e73] hover:bg-[#f1f1f8] aria-pressed:bg-[#ece9fb] aria-pressed:font-semibold aria-pressed:text-[#514bc2]"
+          >
+            {label}
+          </button>
+        ))}
+      </div></>}
       {facets.venueTypes.length > 0 ? (
         <>
           <SectionTitle>文献类型</SectionTitle>
@@ -290,16 +223,13 @@ export default function ShelfFilterBar({
   items,
   filters,
   onChange,
-  arrange,
-  onArrangeChange,
+  showScope = true,
 }: {
   items: UploadItem[]
   filters: ShelfFilters
   onChange: (next: ShelfFilters) => void
-  arrange: ShelfArrange
-  onArrangeChange: (next: ShelfArrange) => void
+  showScope?: boolean
 }) {
-  const [openMenu, setOpenMenu] = useState<'arrange' | 'filter' | null>(null)
   const [tagQuery, setTagQuery] = useState('')
 
   const facets = useMemo(() => {
@@ -359,96 +289,54 @@ export default function ShelfFilterBar({
     return facets.tags.filter(([name]) => name.toLowerCase().includes(q))
   }, [facets.tags, tagQuery])
 
-  const active = shelfFiltersActive(filters)
-  const hasMenus =
-    facets.venueTypes.length > 0 || facets.years.length > 0 || facets.tags.length > 0
-
-  const arrangeOpen = openMenu === 'arrange'
-  const filterOpen = openMenu === 'filter'
+  const count = countShelfFilters(filters)
 
   return (
-    <div className="relative z-30 flex shrink-0 items-center justify-end gap-1.5">
-      <Popover
-        modal={false}
-        open={arrangeOpen}
-        onOpenChange={(next) => setOpenMenu(next ? 'arrange' : null)}
+    <Popover onOpenChange={(open) => { if (open) setTagQuery('') }}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className={cn(
+            'flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium text-[#555c71] hover:bg-[#efeff7] data-[state=open]:bg-[#efeff7]',
+            count > 0 && 'bg-[#ece9fb] text-[#514bc2]',
+          )}
+        >
+          <Filter size={14} aria-hidden="true" />
+          筛选
+          {count > 0 ? <span className="text-[11px] tabular-nums">{count}</span> : <ChevronDown size={12} aria-hidden="true" />}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        sideOffset={6}
+        collisionPadding={12}
+        aria-label="筛选文献"
+        className="z-[200] w-[min(18rem,calc(100vw-1.5rem))] overflow-hidden rounded-lg border-[#e3e4ed] bg-white p-0 shadow-lg"
       >
-        <PopoverTrigger asChild>
-          <MenuTrigger
-            label="排序"
-            icon={<Layers size={12} />}
-            open={arrangeOpen}
-            marked={arrange !== 'flat'}
-          />
-        </PopoverTrigger>
-        <PopoverContent
-          align="end"
-          side="bottom"
-          sideOffset={8}
-          collisionPadding={12}
-          className={panelClass}
-          onOpenAutoFocus={(e) => e.preventDefault()}
-        >
-          <MenuHeader title="排序方式" />
-          <div className="py-1">
-            {ARRANGE_OPTIONS.map((opt) => (
-              <OptionRow
-                key={opt.id}
-                label={opt.label}
-                checked={arrange === opt.id}
-                onToggle={() => {
-                  onArrangeChange(opt.id)
-                  setOpenMenu(null)
-                }}
-              />
-            ))}
-          </div>
-        </PopoverContent>
-      </Popover>
-
-      {hasMenus ? (
-        <Popover
-          modal={false}
-          open={filterOpen}
-          onOpenChange={(next) => {
-            setOpenMenu(next ? 'filter' : null)
-            if (next) setTagQuery('')
-          }}
-        >
-          <PopoverTrigger asChild>
-            <MenuTrigger
-              label="筛选"
-              icon={<Filter size={12} />}
-              open={filterOpen}
-              marked={active}
-            />
-          </PopoverTrigger>
-          <PopoverContent
-            align="end"
-            side="bottom"
-            sideOffset={8}
-            collisionPadding={12}
-            className={cn(panelClass, 'w-72')}
+        <div className="flex h-10 items-center justify-between gap-2 border-b border-[#eef0f6] px-3 text-[12px] text-[#4a5070]">
+          <span className="font-semibold">筛选文献</span>
+          <button
+            type="button"
+            disabled={count === 0}
+            onClick={() => {
+              onChange(EMPTY_SHELF_FILTERS)
+              setTagQuery('')
+            }}
+            className="flex items-center gap-1 rounded px-1.5 py-1 hover:bg-[#f1f1f8] disabled:opacity-40"
           >
-            <MenuHeader
-              title="筛选文献"
-              canReset={active}
-              onReset={() => {
-                onChange(EMPTY_SHELF_FILTERS)
-                setTagQuery('')
-              }}
-            />
-            <CombinedFilterPanel
-              facets={facets}
-              filters={filters}
-              onChange={onChange}
-              tagQuery={tagQuery}
-              setTagQuery={setTagQuery}
-              filteredTags={filteredTags}
-            />
-          </PopoverContent>
-        </Popover>
-      ) : null}
-    </div>
+            <RotateCcw size={12} aria-hidden="true" />重置筛选
+          </button>
+        </div>
+          <CombinedFilterPanel
+          facets={facets}
+          filters={filters}
+          onChange={onChange}
+          tagQuery={tagQuery}
+          setTagQuery={setTagQuery}
+          filteredTags={filteredTags}
+            showScope={showScope}
+        />
+      </PopoverContent>
+    </Popover>
   )
 }

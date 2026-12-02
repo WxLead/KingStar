@@ -65,6 +65,14 @@ def init_db(data_dir: Path) -> Path:
               FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS archived_items (
+              kind TEXT NOT NULL CHECK (kind IN ('paper', 'note')),
+              item_id TEXT NOT NULL,
+              title TEXT NOT NULL,
+              archived_at TEXT NOT NULL,
+              PRIMARY KEY (kind, item_id)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_papers_favorited ON papers(favorited);
             CREATE INDEX IF NOT EXISTS idx_paper_tags_tag ON paper_tags(tag_id);
             """
@@ -218,6 +226,58 @@ def delete_note(upload_id: str) -> None:
     with _lock, _connect() as conn:
         conn.execute("DELETE FROM notes WHERE upload_id = ?", (upload_id,))
         conn.commit()
+
+
+def archive_item(kind: str, item_id: str, title: str) -> dict[str, str]:
+    if kind not in {"paper", "note"}:
+        raise ValueError("unsupported archive kind")
+    archived_at = _now()
+    with _lock, _connect() as conn:
+        conn.execute(
+            "INSERT INTO archived_items (kind, item_id, title, archived_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(kind, item_id) DO UPDATE SET title = excluded.title, archived_at = excluded.archived_at",
+            (kind, item_id, title, archived_at),
+        )
+        conn.commit()
+    return {"kind": kind, "item_id": item_id, "title": title, "archived_at": archived_at}
+
+
+def restore_item(kind: str, item_id: str) -> bool:
+    with _lock, _connect() as conn:
+        cursor = conn.execute("DELETE FROM archived_items WHERE kind = ? AND item_id = ?", (kind, item_id))
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def list_archived_items() -> list[dict[str, str]]:
+    with _lock, _connect() as conn:
+        rows = conn.execute("SELECT kind, item_id, title, archived_at FROM archived_items ORDER BY archived_at DESC").fetchall()
+    return [dict(row) for row in rows]
+
+
+def archived_ids(kind: str) -> set[str]:
+    with _lock, _connect() as conn:
+        rows = conn.execute("SELECT item_id FROM archived_items WHERE kind = ?", (kind,)).fetchall()
+    return {str(row["item_id"]) for row in rows}
+
+
+def is_archived_item(kind: str, item_id: str) -> bool:
+    with _lock, _connect() as conn:
+        return conn.execute(
+            "SELECT 1 FROM archived_items WHERE kind = ? AND item_id = ?", (kind, item_id)
+        ).fetchone() is not None
+
+
+def purge_archived_note(item_id: str) -> bool:
+    with _lock, _connect() as conn:
+        cursor = conn.execute(
+            "DELETE FROM archived_items WHERE kind = 'note' AND item_id = ?", (item_id,)
+        )
+        if not cursor.rowcount:
+            return False
+        conn.execute("DELETE FROM notes WHERE upload_id = ?", (item_id,))
+        conn.commit()
+        return True
 
 
 def get_annotations(upload_id: str) -> dict[str, Any]:
@@ -530,6 +590,7 @@ def list_all_tags() -> list[str]:
 
 def delete_paper_data(upload_id: str) -> None:
     with _lock, _connect() as conn:
+        conn.execute("DELETE FROM archived_items WHERE item_id = ? AND kind IN ('paper', 'note')", (upload_id,))
         conn.execute("DELETE FROM paper_tags WHERE upload_id = ?", (upload_id,))
         conn.execute("DELETE FROM notes WHERE upload_id = ?", (upload_id,))
         conn.execute("DELETE FROM annotations WHERE upload_id = ?", (upload_id,))
@@ -543,6 +604,7 @@ def library_fields_for(upload_ids: list[str]) -> dict[str, dict[str, Any]]:
     if not upload_ids:
         return {}
     out: dict[str, dict[str, Any]] = {}
+    archived_notes = archived_ids("note")
     with _lock, _connect() as conn:
         # notes flags
         q_marks = ",".join("?" * len(upload_ids))
@@ -550,7 +612,7 @@ def library_fields_for(upload_ids: list[str]) -> dict[str, dict[str, Any]]:
             f"SELECT upload_id, html, json FROM notes WHERE upload_id IN ({q_marks})",
             upload_ids,
         ):
-            out.setdefault(row["upload_id"], {})["has_notes"] = note_has_content(row["html"], row["json"])
+            out.setdefault(row["upload_id"], {})["has_notes"] = row["upload_id"] not in archived_notes and note_has_content(row["html"], row["json"])
 
         for row in conn.execute(
             f"SELECT * FROM papers WHERE upload_id IN ({q_marks})",
@@ -693,7 +755,8 @@ def search_upload_ids(query: str, limit: int = 100) -> list[str]:
                 for r in note_rows:
                     if r["upload_id"] not in ids:
                         ids.append(r["upload_id"])
-    return ids
+    hidden = archived_ids("paper") | archived_ids("note")
+    return [upload_id for upload_id in ids if upload_id not in hidden]
 
 
 def list_indexed_upload_ids() -> list[str]:

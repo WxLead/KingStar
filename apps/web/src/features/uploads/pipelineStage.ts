@@ -15,9 +15,9 @@ export function resolveStage(item: UploadItem): PipelineStage {
 export function stageMeta(stage: PipelineStage): { label: string; badge: string } {
   switch (stage) {
     case 'unprocessed':
-      return { label: '未处理', badge: 'bg-[#fef2f2] text-[#dc2626]' }
+      return { label: '未解析', badge: 'bg-[#f0f1f5] text-[#666d7f]' }
     case 'parsing':
-      return { label: '分析中', badge: 'bg-[#eef0fb] text-[#4f46e5]' }
+      return { label: '解析中', badge: 'bg-[#eef0fb] text-[#4f46e5]' }
     case 'translating':
       return { label: '翻译中', badge: 'bg-[#eef0fb] text-[#4f46e5]' }
     case 'parsed':

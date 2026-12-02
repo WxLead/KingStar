@@ -1,3 +1,5 @@
+import { useId } from 'react'
+
 /** KingStar mark: scholar looking to a guiding star. */
 export function KingStarLogoMark({
   size = 48,
@@ -8,7 +10,7 @@ export function KingStarLogoMark({
   className?: string
   title?: string
 }) {
-  const uid = 'kingStarLogo'
+  const uid = `kingstar-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
   return (
     <svg
       width={size}

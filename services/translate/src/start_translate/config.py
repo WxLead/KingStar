@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-CONFIG_PATH = ROOT_DIR / "config.yaml"
+CONFIG_PATH = Path(os.getenv("START_TRANSLATE_CONFIG", "").strip() or ROOT_DIR / "config.yaml")
 
 DEFAULTS: dict[str, Any] = {
     "translate": {
@@ -65,6 +65,12 @@ def _apply_env_overrides(cfg: dict[str, Any]) -> dict[str, Any]:
         out["pdf"]["image_max_height"] = v
     if v := os.getenv("TRANSLATION_BODY_MAX_WIDTH", "").strip():
         out["pdf"]["body_max_width"] = v
+    if v := os.getenv("START_TRANSLATE_DATA_DIR", "").strip():
+        data_dir = Path(v)
+        out["translate"]["cache_dir"] = str(data_dir / "cache" / "translate")
+        out["beautify"]["cache_dir"] = str(data_dir / "cache" / "html_beautify")
+        out["paths"]["outputs_dir"] = str(data_dir / "outputs")
+        out["paths"]["cache_root"] = str(data_dir / "cache")
     return out
 
 

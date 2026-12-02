@@ -1,6 +1,8 @@
 import type { TaskStatus } from '@/types'
 
-const API_BASE = import.meta.env.VITE_API_BASE ?? '/api/v1'
+const API_BASE = typeof document !== 'undefined' && document.querySelector('meta[name="kingstar-desktop"]')
+  ? '/api/v1'
+  : import.meta.env.VITE_API_BASE ?? '/api/v1'
 
 /** User-facing pipeline stage for sidebar / workspace. */
 export type PipelineStage =
@@ -37,6 +39,53 @@ export type UploadItem = {
   arxiv_id?: string | null
   folder?: string | null
   tags?: string[]
+}
+
+export type ArchivedLibraryItem = {
+  kind: 'paper' | 'note'
+  item_id: string
+  title: string
+  archived_at: string
+}
+
+export async function listArchivedLibraryItems(): Promise<{ items: ArchivedLibraryItem[] }> {
+  return request('/archive')
+}
+
+export async function archiveLibraryItem(kind: 'paper' | 'note', itemId: string, title: string): Promise<ArchivedLibraryItem> {
+  const result = await request<ArchivedLibraryItem>(`/archive/${kind}/${encodeURIComponent(itemId)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  })
+  window.dispatchEvent(new Event('kingstar:archive-change'))
+  return result
+}
+
+export async function restoreLibraryItem(kind: 'paper' | 'note', itemId: string): Promise<void> {
+  await request(`/archive/${kind}/${encodeURIComponent(itemId)}`, { method: 'DELETE' })
+  window.dispatchEvent(new Event('kingstar:archive-change'))
+}
+
+export async function purgeArchivedItems(items: { kind: 'paper' | 'note' | 'session'; item_id: string }[]): Promise<{
+  deleted: { kind: string; item_id: string }[]
+  failed: { kind: string; item_id: string; error: string }[]
+}> {
+  let result: { deleted: { kind: string; item_id: string }[]; failed: { kind: string; item_id: string; error: string }[] }
+  try {
+    result = await request('/archive/purge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items }),
+    })
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Method Not Allowed')) {
+      throw new Error('当前桌面服务尚未加载批量删除接口。请完全退出 KingStar 后重新启动，再重试。')
+    }
+    throw error
+  }
+  window.dispatchEvent(new Event('kingstar:archive-change'))
+  return result
 }
 
 export type NoteDocRemote = {
@@ -283,38 +332,6 @@ export async function loadParseArtifacts(taskId: string): Promise<{
   return { markdown, middle, contentList, contentListZh, zhMarkdown }
 }
 
-/** Persist Plan A layout edits; rebuilds document.md server-side. */
-export async function saveTaskLayout(
-  taskId: string,
-  middle: unknown,
-  contentList: unknown[],
-): Promise<{ ok: boolean; task_id: string; zh_stale?: boolean }> {
-  return request(`/tasks/${taskId}/layout`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ middle, content_list: contentList }),
-  })
-}
-
-/** Upload a cropped figure into the task's images/ folder (for image_body edits). */
-export async function uploadTaskImage(
-  taskId: string,
-  blob: Blob,
-  filename = 'crop.png',
-): Promise<{ filename: string; img_path: string; url: string }> {
-  const form = new FormData()
-  form.append('file', blob, filename)
-  const res = await fetch(`${API_BASE}/tasks/${encodeURIComponent(taskId)}/images`, {
-    method: 'POST',
-    body: form,
-  })
-  if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    throw new Error(text || `上传图片失败 (${res.status})`)
-  }
-  return res.json() as Promise<{ filename: string; img_path: string; url: string }>
-}
-
 /** Ensure content_list_zh.json exists (backfill via /link-zh if needed). */
 export async function ensureLinkZh(taskId: string): Promise<void> {
   try {
@@ -337,6 +354,7 @@ export async function ensureLinkZh(taskId: string): Promise<void> {
 export type HealthStatus = {
   ok: boolean
   mineru: string
+  mineru_url?: string
   translate: string
   llm?: string
   data_dir?: string
@@ -344,6 +362,52 @@ export type HealthStatus = {
 
 export function health(): Promise<HealthStatus> {
   return request('/health')
+}
+
+export type MinerUSettingsPublic = {
+  scheme: 'http' | 'https'
+  host: string
+  port: number
+  base_url: string
+  source: 'settings' | 'env' | 'default'
+}
+
+export type MinerUSettingsUpdate = {
+  scheme?: 'http' | 'https' | null
+  host?: string | null
+  port?: number | null
+}
+
+export type MinerUProbeResult = {
+  ok: boolean
+  base_url: string
+  detail: string
+  latency_ms?: number | null
+  service?: Record<string, unknown> | null
+}
+
+export function getMinerUSettings(): Promise<MinerUSettingsPublic> {
+  return request('/settings/mineru')
+}
+
+export function saveMinerUSettings(
+  body: MinerUSettingsUpdate,
+): Promise<MinerUSettingsPublic> {
+  return request('/settings/mineru', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export function checkMinerUSettings(
+  body: MinerUSettingsUpdate,
+): Promise<MinerUProbeResult> {
+  return request('/settings/mineru/check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 }
 
 /** Re-run a failed/interrupted task with the same options. */
@@ -582,6 +646,10 @@ export async function putNotes(
   })
 }
 
+export async function deleteNotes(uploadId: string): Promise<void> {
+  await request(`/uploads/${encodeURIComponent(uploadId)}/notes`, { method: 'DELETE' })
+}
+
 export type AnnotationsRemote = {
   upload_id: string
   items: unknown[]
@@ -754,6 +822,7 @@ export type AgentStreamEvent = {
   confirm_id?: string
   approved?: boolean
   goal?: string
+  attachments?: AgentTurnAttachment[]
   model?: string
   artifact_id?: string
   kind?: AgentArtifactKind
@@ -776,11 +845,11 @@ async function agentRequestJson<T>(path: string, init?: RequestInit): Promise<T>
   return res.json() as Promise<T>
 }
 
-export async function createAgentSession(title = ''): Promise<{ session_id: string; title?: string }> {
+export async function createAgentSession(title = '', projectId?: string): Promise<AgentSessionSummary> {
   return agentRequestJson('/agent/sessions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title }),
+    body: JSON.stringify({ title, project_id: projectId ?? null }),
   })
 }
 
@@ -790,6 +859,49 @@ export type AgentSessionSummary = {
   status?: string
   created_at?: string
   updated_at?: string
+  pinned_at?: string | null
+  project_id?: string | null
+}
+
+export type AgentProject = {
+  project_id: string
+  name: string
+  path: string
+  created_at: string
+  updated_at: string
+}
+
+export async function listAgentProjects(): Promise<{ items: AgentProject[] }> {
+  return agentRequestJson('/agent/projects')
+}
+
+export async function selectAgentProjectDirectory(): Promise<string | null> {
+  const result = await agentRequestJson<{ path: string | null }>('/agent/projects/select-directory', { method: 'POST' })
+  return result.path
+}
+
+export async function createAgentProject(path: string): Promise<AgentProject> {
+  return agentRequestJson('/agent/projects', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }),
+  })
+}
+
+export async function renameAgentProject(projectId: string, name: string): Promise<AgentProject> {
+  return agentRequestJson(`/agent/projects/${encodeURIComponent(projectId)}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+  })
+}
+
+export async function removeAgentProject(projectId: string): Promise<void> {
+  await agentRequestJson(`/agent/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' })
+}
+
+export async function updateAgentSession(sessionId: string, patch: { title?: string; pinned?: boolean; project_id?: string | null }): Promise<{ session: AgentSessionSummary }> {
+  return agentRequestJson(`/agent/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
 }
 
 export async function listAgentSessions(limit = 30): Promise<{ items: AgentSessionSummary[] }> {
@@ -851,6 +963,16 @@ export async function archiveAgentSession(sessionId: string): Promise<void> {
   await agentRequestJson(`/agent/sessions/${encodeURIComponent(sessionId)}/archive`, {
     method: 'POST',
   })
+  window.dispatchEvent(new Event('kingstar:archive-change'))
+}
+
+export async function listArchivedAgentSessions(limit = 100): Promise<{ items: AgentSessionSummary[] }> {
+  return agentRequestJson(`/agent/sessions/archived?limit=${limit}`)
+}
+
+export async function restoreAgentSession(sessionId: string): Promise<void> {
+  await agentRequestJson(`/agent/sessions/${encodeURIComponent(sessionId)}/restore`, { method: 'POST' })
+  window.dispatchEvent(new Event('kingstar:archive-change'))
 }
 
 export async function deleteAgentSession(sessionId: string): Promise<void> {
@@ -903,10 +1025,21 @@ export async function interruptAgentSession(sessionId: string): Promise<{
   })
 }
 
+export type AgentTurnAttachment = { kind: 'paper' | 'note'; id: string; title: string }
+
+export async function supportsAgentReferences(): Promise<boolean> {
+  try {
+    const capabilities = await agentRequestJson<{ reference_attachments?: boolean }>('/agent/capabilities')
+    return capabilities.reference_attachments === true
+  } catch {
+    return false
+  }
+}
+
 export async function runAgentTurnStream(
   sessionId: string,
   goal: string,
-  handlers: { onEvent?: (ev: AgentStreamEvent) => void; signal?: AbortSignal } = {},
+  handlers: { onEvent?: (ev: AgentStreamEvent) => void; signal?: AbortSignal; attachments?: AgentTurnAttachment[] } = {},
 ): Promise<string | null> {
   const res = await fetch(`${API_BASE}/agent/sessions/${encodeURIComponent(sessionId)}/turns`, {
     method: 'POST',
@@ -914,7 +1047,7 @@ export async function runAgentTurnStream(
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },
-    body: JSON.stringify({ goal }),
+    body: JSON.stringify({ goal, attachments: handlers.attachments ?? [] }),
     signal: handlers.signal,
   })
   if (!res.ok) {

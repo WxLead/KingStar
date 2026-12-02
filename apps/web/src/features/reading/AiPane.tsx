@@ -25,11 +25,11 @@ import {
   ResizablePanelGroup,
 } from '@/components/ui/resizable'
 import ReadingPaneHeader from '@/features/reading/ReadingPaneHeader'
+import { desktopSecondaryButton } from '@/features/layout/desktopChrome'
 import { prepareAiChatMarkdown } from '@/features/parse/markdownMath'
 import {
   ellipsizeQuote,
   quoteSourceLabel,
-  registerAiQuoteHandler,
   type AiQuotePayload,
 } from '@/features/reading/aiQuoteBridge'
 import {
@@ -84,6 +84,7 @@ type AiPaneProps = {
   filename: string
   markdown?: string
   zhMarkdown?: string | null
+  incomingQuote?: AiQuotePayload | null
   onCollapse?: () => void
 }
 
@@ -126,7 +127,7 @@ function extractErrorMessage(err: unknown): string {
 function ContextMeter({ usage }: { usage: ReadingChatUsage | null }) {
   if (!usage || !usage.budget) {
     return (
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[#eceef6] bg-[#f3f4fb] px-4">
+      <div className="flex h-9 shrink-0 items-center gap-2 bg-[#f6f6f9] px-3">
         <span className="text-[12px] font-semibold text-[#9aa0b8]">上下文</span>
         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#e8eaf4]" />
         <span className="text-[12px] tabular-nums text-[#9aa0b8]">—</span>
@@ -140,7 +141,7 @@ function ContextMeter({ usage }: { usage: ReadingChatUsage | null }) {
     pct >= 90 ? 'bg-[#dc2626]' : pct >= 70 ? 'bg-[#d97706]' : 'bg-[#4f46e5]'
   return (
     <div
-      className="flex h-10 shrink-0 items-center gap-2.5 border-b border-[#eceef6] bg-[#f3f4fb] px-4"
+      className="flex h-9 shrink-0 items-center gap-2.5 bg-[#f6f6f9] px-3"
       title={`约 ${usage.used.toLocaleString()} / ${usage.budget.toLocaleString()} tokens`}
     >
       <span className="shrink-0 text-[12px] font-semibold text-[#9aa0b8]">上下文</span>
@@ -273,6 +274,7 @@ export function AiPane({
   filename,
   markdown = '',
   zhMarkdown = null,
+  incomingQuote,
   onCollapse,
 }: AiPaneProps) {
   const boot = useMemo(() => loadAiChatStore(uploadId, filename), [uploadId, filename])
@@ -330,11 +332,11 @@ export function AiPane({
   }, [uploadId, filename])
 
   useEffect(() => {
-    return registerAiQuoteHandler((payload) => {
-      setQuote(payload)
-      window.setTimeout(() => textareaRef.current?.focus(), 0)
-    })
-  }, [])
+    if (!incomingQuote) return
+    setQuote(incomingQuote)
+    const timer = window.setTimeout(() => textareaRef.current?.focus(), 0)
+    return () => window.clearTimeout(timer)
+  }, [incomingQuote])
 
   // Persist active session into multi-session store
   useEffect(() => {
@@ -606,11 +608,7 @@ export function AiPane({
           <button
             type="button"
             onClick={toggleHistory}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[12px] font-semibold transition ${
-              historyOpen
-                ? 'border-[#c7c9ef] bg-[#eef0fb] text-[#4f46e5]'
-                : 'border-[#e4e6f0] bg-white text-[#6a70a0] hover:border-[#c7c9ef] hover:text-[#4f46e5]'
-            }`}
+            className={`${desktopSecondaryButton} ${historyOpen ? 'border-[#aaa5e0] bg-[#eeecff] text-[#4f46e5]' : ''}`}
           >
             <History size={13} />
             历史
