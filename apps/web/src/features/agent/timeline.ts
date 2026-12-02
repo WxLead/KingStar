@@ -2,6 +2,14 @@ import type { AgentStreamEvent } from '@/services/api'
 import { displayToolName, formatToolResult, summarizeToolArgs } from './toolSummary'
 import type { AgentChatNode } from './types'
 
+function userAttachments(value: unknown) {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is { kind: 'paper' | 'note'; id: string; title: string } =>
+    item !== null && typeof item === 'object'
+    && (item.kind === 'paper' || item.kind === 'note')
+    && typeof item.id === 'string' && typeof item.title === 'string')
+}
+
 export function eventToNode(
   type: string,
   payload: Record<string, unknown>,
@@ -16,6 +24,7 @@ export function eventToNode(
       kind: 'user',
       id,
       text: String(payload.content || payload.goal || ''),
+      attachments: userAttachments(payload.attachments),
       turnId: tid,
     }
   }
@@ -133,7 +142,7 @@ export function applyStreamEvent(nodes: AgentChatNode[], ev: AgentStreamEvent): 
   }
 
   if (ev.event === 'user_message' && ev.content) {
-    return [...nodes, { kind: 'user', id: idBase, text: ev.content, turnId }]
+    return [...nodes, { kind: 'user', id: idBase, text: ev.content, attachments: userAttachments(ev.attachments), turnId }]
   }
 
   if (ev.event === 'assistant_message' && ev.content) {

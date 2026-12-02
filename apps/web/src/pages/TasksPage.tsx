@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
   FileText,
@@ -24,8 +23,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import ListPageHero from '@/features/layout/ListPageHero'
 import TaskFilterBar, { type TaskFilter } from '@/features/tasks/TaskFilterBar'
+import { useImportLiterature } from '@/features/library/ImportLiteratureDialog'
+import { useWorkbench } from '@/features/workbench/WorkbenchContext'
 import { downloadTextFile } from '@/features/reading/notesExportMarkdown'
 import { appAlert, appConfirm } from '@/features/ui/app-modal'
 import { useUploads } from '@/features/uploads/UploadsContext'
@@ -129,7 +129,7 @@ function ActionBtn({
         e.stopPropagation()
         onClick()
       }}
-      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${tones[tone]}`}
+      className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${tones[tone]}`}
     >
       {children}
       <span>{label}</span>
@@ -149,15 +149,14 @@ function MetaChip({ children, title }: { children: React.ReactNode; title?: stri
 }
 
 function TaskRow({ item }: { item: UploadItem }) {
-  const navigate = useNavigate()
-  const { selectedId, setSelectedId, busyId, remove } = useUploads()
+  const { openPath } = useWorkbench()
+  const { busyId, remove } = useUploads()
   const stage = resolveStage(item)
   const status = stageMeta(stage)
   const fileMeta = fileIconMeta(item.filename)
   const rowBusy = busyId === item.upload_id
   const pipelineBusy = isStageBusy(stage)
   const busy = rowBusy || pipelineBusy
-  const selected = selectedId === item.upload_id
   const [exporting, setExporting] = useState(false)
   const [taskError, setTaskError] = useState<string | null>(null)
 
@@ -180,8 +179,7 @@ function TaskRow({ item }: { item: UploadItem }) {
   }, [stage, item.last_task_id])
 
   const openWorkspace = () => {
-    setSelectedId(item.upload_id)
-    navigate('/parse')
+    openPath(`/parse/${encodeURIComponent(item.upload_id)}`)
   }
 
   const canExportMd =
@@ -248,24 +246,20 @@ function TaskRow({ item }: { item: UploadItem }) {
           openWorkspace()
         }
       }}
-      className={`group grid cursor-pointer grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-x-3 rounded-2xl border bg-white/90 px-4 py-3.5 backdrop-blur-sm transition ${
-        selected
-          ? 'border-[#c7c9ef] shadow-[0_0_0_1px_rgba(79,70,229,0.12)]'
-          : 'border-[#eceef6] hover:-translate-y-0.5 hover:border-[#d4d7f0] hover:shadow-[0_8px_24px_-12px_rgba(79,70,229,0.25)]'
-      }`}
+      className="ks-task-row group mb-1 grid min-h-12 cursor-pointer items-center gap-2 rounded border border-transparent bg-white px-2 py-2 hover:border-[#e3e6ef] hover:bg-[#f8f9fc]"
     >
-      <span className={`flex h-10 w-10 items-center justify-center rounded-xl ${fileMeta.bg}`}>
+      <span className={`flex h-7 w-7 items-center justify-center rounded ${fileMeta.bg}`}>
         {fileMeta.icon}
       </span>
 
       <div className="min-w-0">
-        <p className="truncate text-[15px] font-semibold text-ink" title={displayTitle}>
+        <p className="truncate text-[12px] font-semibold text-ink" title={displayTitle}>
           {displayTitle}
         </p>
-        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
+        <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5">
           {venue ? <MetaChip title={venue}>{venue}</MetaChip> : null}
           {year ? <MetaChip>{year}</MetaChip> : null}
-          <span className="truncate text-[12px] text-[#9aa0b8]">
+          <span className="truncate text-[10px] text-[#858993]">
             {formatBytes(item.size)}
             {item.created_at ? ` · ${formatUploadTime(item.created_at)}` : ''}
           </span>
@@ -278,7 +272,7 @@ function TaskRow({ item }: { item: UploadItem }) {
       </div>
 
       <div
-        className="flex shrink-0 items-center justify-end gap-1"
+        className="ks-task-actions flex shrink-0 flex-wrap items-center gap-1"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
       >
@@ -298,7 +292,7 @@ function TaskRow({ item }: { item: UploadItem }) {
               type="button"
               disabled={!canExportMd || exporting || busy}
               title={canExportMd ? undefined : '请先完成版面分析'}
-              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] font-semibold text-[#4f46e5] transition hover:bg-[#eef0fb] disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold text-[#4f46e5] transition hover:bg-[#e8e6fb] disabled:cursor-not-allowed disabled:opacity-40"
             >
               {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
               <span>{exporting ? '导出中' : '导出'}</span>
@@ -347,7 +341,7 @@ function TaskRow({ item }: { item: UploadItem }) {
           title="删除文件"
           disabled={busy}
           onClick={() => void onDelete()}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#dc2626] transition hover:bg-[#fef2f2] disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex h-7 w-7 items-center justify-center rounded text-[#b94a3a] transition hover:bg-[#feeceb] disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Trash2 size={14} />
         </button>
@@ -362,8 +356,8 @@ function isReadyStage(item: UploadItem): boolean {
 }
 
 export default function TasksPage() {
+  const { openImport } = useImportLiterature()
   const { items, loading, error } = useUploads()
-  const navigate = useNavigate()
   const [filter, setFilter] = useState<TaskFilter>('all')
 
   const busyItems = items.filter((i) => isStageBusy(resolveStage(i)))
@@ -373,35 +367,12 @@ export default function TasksPage() {
 
   return (
     <div className="relative z-10 flex h-full min-h-0 flex-col">
-      <ListPageHero
-        title="任务管理"
-        icon={<LayoutList size={20} strokeWidth={2} />}
-        action={
-          <button
-            type="button"
-            onClick={() => navigate('/parse')}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#e4e6f0] bg-white px-3 py-2 text-[13px] font-semibold text-[#6a70a0] transition hover:border-[#c7d2fe] hover:text-[#4176e6]"
-          >
-            <Plus size={14} />
-            版面解析
-          </button>
-        }
-      />
-
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[#e4e8f0] bg-white/90 shadow-sm">
-      {!loading && items.length > 0 ? (
-        <TaskFilterBar
-          filter={filter}
-          onChange={setFilter}
-          counts={{
-            all: items.length,
-            busy: busyItems.length,
-            ready: readyItems.length,
-          }}
-        />
-      ) : null}
-
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-[#e3e6ef] bg-[#f8f9fc] px-2 py-1">
+        <TaskFilterBar filter={filter} onChange={setFilter} counts={{ all: items.length, busy: busyItems.length, ready: readyItems.length }} />
+        <button type="button" onClick={() => openImport()} className="inline-flex h-7 items-center gap-1 rounded px-2 text-[12px] text-[#514bc2] hover:bg-[#eae8fb]"><Plus size={14} />导入文献</button>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         {loading && <p className="px-2 text-[15px] text-[#9aa0b8]">加载中…</p>}
         {error && (
           <p className="px-2 text-[15px] text-[#b45309]">
@@ -414,25 +385,25 @@ export default function TasksPage() {
           <motion.div
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            className="mx-auto flex max-w-md flex-col items-center px-6 py-16 text-center"
+            className="mx-auto flex max-w-md flex-col items-center px-6 py-12 text-center"
           >
             <motion.div
               animate={{ y: [0, -5, 0] }}
               transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
-              className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-[#eef0fd] to-[#e4e6fb] shadow-sm"
+              className="flex h-10 w-10 items-center justify-center rounded-md border border-[#d8dae0] bg-[#f7f7f8]"
             >
-              <LayoutList size={28} className="text-[#4f46e5]" />
+              <LayoutList size={19} className="text-[#4f46e5]" />
             </motion.div>
-            <p className="mt-5 text-[16px] font-semibold text-ink">还没有任务</p>
-            <p className="mt-1.5 text-[14px] leading-relaxed text-[#9aa0b8]">
+            <p className="mt-3 text-[13px] font-semibold text-ink">还没有任务</p>
+            <p className="mt-1 text-[11px] leading-relaxed text-[#858993]">
               上传文档后，解析与翻译进度都会汇总在这里。
             </p>
             <button
               type="button"
-              onClick={() => navigate('/parse')}
-              className="mt-5 rounded-xl bg-[#4f46e5] px-4 py-2 text-[13px] font-semibold text-white transition hover:opacity-95"
+              onClick={() => openImport()}
+              className="mt-4 h-8 rounded bg-[#4f46e5] px-3 text-[11px] font-semibold text-white transition hover:bg-[#4338ca]"
             >
-              前往上传
+              导入文献
             </button>
           </motion.div>
         )}
@@ -449,7 +420,7 @@ export default function TasksPage() {
               hidden: {},
               show: { transition: { staggerChildren: 0.04 } },
             }}
-            className="space-y-2.5"
+            className="p-2"
           >
             {visible.map((f) => (
               <motion.div

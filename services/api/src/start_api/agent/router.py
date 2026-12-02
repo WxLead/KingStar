@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -14,12 +14,40 @@ from start_api.agent.harness_gateway import interrupt_session, request_cancel, r
 router = APIRouter(prefix="/api/v1/agent", tags=["agent"])
 
 
+@router.get("/capabilities")
+def capabilities() -> dict[str, bool]:
+    return {"reference_attachments": True}
+
+
 class CreateSessionBody(BaseModel):
+    title: str = Field(default="", max_length=200)
+    project_id: str | None = None
+
+
+class UpdateSessionBody(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    pinned: bool | None = None
+    project_id: str | None = None
+
+
+class CreateProjectBody(BaseModel):
+    path: str = Field(..., min_length=1)
+    name: str = Field(default="", max_length=200)
+
+
+class RenameProjectBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+
+
+class TurnAttachment(BaseModel):
+    kind: Literal["paper", "note"]
+    id: str = Field(..., min_length=1, max_length=200)
     title: str = Field(default="", max_length=200)
 
 
 class TurnBody(BaseModel):
     goal: str = Field(..., min_length=1, max_length=8000)
+    attachments: list[TurnAttachment] = Field(default_factory=list, max_length=8)
 
 
 class ConfirmBody(BaseModel):
@@ -31,13 +59,70 @@ class ConfirmBody(BaseModel):
 def create_session(body: CreateSessionBody | None = None) -> dict[str, Any]:
     session_log.ensure_agent_tables()
     title = (body.title if body else "") or ""
-    return session_log.create_session(title=title)
+    project_id = body.project_id if body else None
+    if project_id and not session_log.get_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到该项目")
+    return session_log.create_session(title=title, project_id=project_id)
+
+
+@router.get("/projects")
+def list_projects() -> dict[str, Any]:
+    return {"items": session_log.list_projects()}
+
+
+@router.post("/projects/select-directory")
+def select_project_directory() -> dict[str, str | None]:
+    """Open a native directory chooser when the desktop bridge predates this feature."""
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        try:
+            path = filedialog.askdirectory(parent=root, title="选择项目文件夹", mustexist=True)
+        finally:
+            root.destroy()
+        return {"path": path or None}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="无法打开系统文件夹选择器，请重启 KingStar 桌面版") from exc
+
+
+@router.post("/projects")
+def create_project(body: CreateProjectBody) -> dict[str, Any]:
+    try:
+        return session_log.create_project(body.path.strip(), name=body.name)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="请选择存在的本地文件夹") from exc
+
+
+@router.patch("/projects/{project_id}")
+def rename_project(project_id: str, body: RenameProjectBody) -> dict[str, Any]:
+    if not body.name.strip():
+        raise HTTPException(status_code=400, detail="项目名称不能为空")
+    project = session_log.rename_project(project_id, body.name.strip())
+    if not project:
+        raise HTTPException(status_code=404, detail="找不到该项目")
+    return project
+
+
+@router.delete("/projects/{project_id}")
+def remove_project(project_id: str) -> dict[str, Any]:
+    if not session_log.remove_project(project_id):
+        raise HTTPException(status_code=404, detail="找不到该项目")
+    return {"ok": True}
 
 
 @router.get("/sessions")
 def list_sessions(limit: int = 30) -> dict[str, Any]:
     session_log.ensure_agent_tables()
     return {"items": session_log.list_sessions(limit=limit)}
+
+
+@router.get("/sessions/archived")
+def list_archived_sessions(limit: int = 100) -> dict[str, Any]:
+    return {"items": session_log.list_archived_sessions(limit=limit)}
 
 
 @router.get("/sessions/{session_id}")
@@ -47,6 +132,22 @@ def get_session(session_id: str) -> dict[str, Any]:
     if not sess:
         raise HTTPException(status_code=404, detail="session not found")
     return {"session": sess}
+
+
+@router.patch("/sessions/{session_id}")
+def update_session(session_id: str, body: UpdateSessionBody) -> dict[str, Any]:
+    title = body.title.strip() if body.title is not None else None
+    if title == "":
+        raise HTTPException(status_code=400, detail="会话名称不能为空")
+    change_project = "project_id" in body.model_fields_set
+    if title is None and body.pinned is None and not change_project:
+        raise HTTPException(status_code=400, detail="需要指定会话修改内容")
+    if change_project and body.project_id and not session_log.get_project(body.project_id):
+        raise HTTPException(status_code=404, detail="找不到该项目")
+    session = session_log.update_session(session_id, title=title, pinned=body.pinned, project_id=body.project_id, change_project=change_project)
+    if session is None:
+        raise HTTPException(status_code=404, detail="找不到该会话")
+    return {"session": session}
 
 
 @router.get("/sessions/{session_id}/events")
@@ -63,6 +164,13 @@ def archive_session(session_id: str) -> dict[str, Any]:
     if not session_log.get_session(session_id):
         raise HTTPException(status_code=404, detail="session not found")
     session_log.archive_session(session_id)
+    return {"ok": True, "session_id": session_id}
+
+
+@router.post("/sessions/{session_id}/restore")
+def restore_session(session_id: str) -> dict[str, Any]:
+    if not session_log.restore_session(session_id):
+        raise HTTPException(status_code=404, detail="archived session not found")
     return {"ok": True, "session_id": session_id}
 
 
@@ -85,7 +193,7 @@ def start_turn(session_id: str, body: TurnBody) -> StreamingResponse:
     turn = session_log.create_turn(session_id, goal)
     turn_id = turn["turn_id"]
     return StreamingResponse(
-        run_turn(session_id, turn_id, goal),
+        run_turn(session_id, turn_id, goal, [item.model_dump() for item in body.attachments]),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
+import { desktopPageHeader } from '@/features/layout/desktopChrome'
 
-/** Shared page header: theme icon tile + solid title + right actions (flat, no card). */
+/** Compact desktop workspace header. */
 export default function ListPageHero({
   title,
   icon,
@@ -13,17 +14,17 @@ export default function ListPageHero({
   action?: ReactNode
 }) {
   return (
-    <header className="mb-5 shrink-0">
-      <div className="flex items-center justify-between gap-3">
+    <header className={`${desktopPageHeader} mb-2`}>
+      <div className="flex w-full items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
-          <span className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#eef0fb] text-[#4f46e5] ring-1 ring-[#dfe1f4]">
+          <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#eceafb] text-[#5e56d9]">
             {icon}
           </span>
           <div className="flex min-w-0 flex-col justify-center">
-            <h1 className="font-display truncate text-[22px] font-semibold leading-none tracking-wide text-[#4f46e5]">
+            <h1 className="truncate text-[14px] font-semibold leading-none tracking-[-0.01em] text-[#292b38]">
               {title}
             </h1>
-            {meta ? <div className="mt-1.5 flex flex-wrap items-center gap-2">{meta}</div> : null}
+            {meta ? <div className="mt-1 flex flex-wrap items-center gap-1.5">{meta}</div> : null}
           </div>
         </div>
         {action ? <div className="flex shrink-0 items-center gap-2">{action}</div> : null}
@@ -46,12 +47,12 @@ export function MetaChip({
   onClick?: () => void
 }) {
   const tones = {
-    neutral: 'bg-white/80 text-ink ring-[#e4e6f0]',
-    accent: 'bg-[#eef0fb] text-[#4f46e5] ring-[#dfe1f4]',
-    muted: 'bg-white/50 text-[#9aa0b8] ring-[#e8e9f4]',
+    neutral: 'bg-[#f5f5f9] text-ink ring-transparent',
+    accent: 'bg-[#efedff] text-[#5c55cf] ring-transparent',
+    muted: 'bg-[#f4f5f7] text-[#777b84] ring-transparent',
   }
-  const activeCls = 'bg-[#4f46e5] text-white ring-[#4f46e5] shadow-sm'
-  const className = `inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold ring-1 transition ${
+  const activeCls = 'bg-[#625be0] text-white ring-transparent shadow-sm'
+  const className = `inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold ring-1 transition ${
     active ? activeCls : tones[tone]
   } ${onClick ? 'cursor-pointer hover:opacity-90' : ''}`
 

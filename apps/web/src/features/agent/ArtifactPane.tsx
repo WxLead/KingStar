@@ -18,6 +18,7 @@ import { AgentMarkdown } from './AgentMarkdown'
 import { CopyTextButton } from './CopyTextButton'
 import { MessageIconButton } from './MessageIconButton'
 import type { AgentArtifact } from '@/services/api'
+import { desktopIconButton, desktopSecondaryButton } from '@/features/layout/desktopChrome'
 import { cn } from '@/lib/utils'
 
 type KindFilter = 'all' | 'report' | 'web' | 'file' | 'archived'
@@ -84,7 +85,7 @@ export function ArtifactPane({
   const visible = useMemo(() => {
     return artifacts.filter((a) => {
       if (filter === 'archived') return a.status === 'archived'
-      if (a.status === 'archived' && filter !== 'archived') return false
+      if (a.status === 'archived') return false
       if (filter === 'all') return true
       return a.kind === filter
     })
@@ -140,25 +141,24 @@ export function ArtifactPane({
   return (
     <aside
       className={cn(
-        'flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[#e4e8f0] bg-white/95 shadow-sm',
+        'flex min-h-0 flex-col overflow-hidden rounded-xl bg-white/95 shadow-[0_16px_40px_-30px_rgba(39,39,74,0.65)] ring-1 ring-[#e4e5ed]',
         overlay && 'absolute inset-y-0 right-0 z-20 w-[min(100%,420px)] shadow-xl',
         className,
       )}
     >
-      <div className="flex shrink-0 items-center gap-2 border-b border-[#eceef6] px-3 py-2.5">
+      <div className="flex h-10 shrink-0 items-center gap-2 bg-[#fafafd] px-3">
         {view === 'preview' ? (
           <button
             type="button"
             title="返回列表"
             onClick={backToList}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#6a70a0] transition hover:bg-[#f3f4fb] hover:text-ink"
+            className={desktopIconButton}
           >
             <ArrowLeft size={16} />
           </button>
         ) : null}
         <div className="min-w-0 flex-1">
-          <p className="text-[11px] font-semibold tracking-wide text-[#9aa0b8]">本会话产物</p>
-          <h2 className="truncate text-[14px] font-semibold text-ink">
+          <h2 className="truncate text-[12px] font-semibold text-[#30333a]">
             {view === 'preview'
               ? previewing?.title || '预览'
               : `列表 · ${visible.length}/${artifacts.length}`}
@@ -168,7 +168,7 @@ export function ArtifactPane({
           type="button"
           title="隐藏产物台"
           onClick={onHide}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#6a70a0] transition hover:bg-[#f3f4fb] hover:text-ink"
+          className={desktopIconButton}
         >
           <PanelRightClose size={16} />
         </button>
@@ -176,7 +176,7 @@ export function ArtifactPane({
 
       {view === 'list' ? (
         <>
-          <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-[#f0f1f7] px-2 py-2 [scrollbar-width:none]">
+          <div className="flex h-8 shrink-0 gap-1 overflow-x-auto border-b border-[#e5e7eb] bg-[#fafafa] px-2 py-1 [scrollbar-width:none]">
             {(
               [
                 ['all', '全部'],
@@ -190,7 +190,7 @@ export function ArtifactPane({
                 type="button"
                 onClick={() => setFilter(id)}
                 className={cn(
-                  'shrink-0 rounded-lg px-2 py-1 text-[12px] font-semibold transition',
+                  'shrink-0 rounded px-2 py-0.5 text-[10px] font-semibold transition',
                   filter === id
                     ? 'bg-[#eef0fb] text-[#4f46e5]'
                     : 'text-[#6a70a0] hover:bg-[#f5f6fb]',
@@ -450,7 +450,7 @@ export function ArtifactPaneToggle({
     <button
       type="button"
       onClick={onOpen}
-      className="inline-flex items-center gap-1.5 rounded-xl border border-[#e4e6f0] bg-white px-3 py-2 text-[13px] font-semibold text-[#6a70a0] transition hover:border-[#c7d2fe] hover:text-[#4176e6]"
+      className={desktopSecondaryButton}
     >
       <FileText size={14} />
       产物

@@ -1,5 +1,7 @@
 /** Agent transcript node model (dsh-inspired: messages + tool rows + process fold). */
 
+import type { AgentTurnAttachment } from '@/services/api'
+
 export type ToolRowState = 'running' | 'ok' | 'error'
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed'
@@ -15,6 +17,7 @@ export type AgentChatNode =
       kind: 'user'
       id: string
       text: string
+      attachments?: AgentTurnAttachment[]
       turnId?: string
     }
   | {

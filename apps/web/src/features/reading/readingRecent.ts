@@ -1,4 +1,6 @@
-/** Recently opened papers for the bookshelf home. */
+import { getWorkspacePreference, setWorkspacePreference } from '@/features/workbench/workspacePreferences'
+
+const listeners = new Set<() => void>()
 
 const STORAGE_KEY = 'start:reading-recent'
 const MAX_RECENT = 12
@@ -10,7 +12,7 @@ export type RecentRead = {
 
 function loadRaw(): RecentRead[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = getWorkspacePreference(STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return []
@@ -30,11 +32,13 @@ function loadRaw(): RecentRead[] {
 }
 
 function saveRaw(items: RecentRead[]) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, MAX_RECENT)))
-  } catch {
-    /* ignore */
-  }
+  setWorkspacePreference(STORAGE_KEY, JSON.stringify(items.slice(0, MAX_RECENT)))
+  listeners.forEach((listener) => listener())
+}
+
+export function subscribeRecentReads(listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
 }
 
 export function touchRecentRead(uploadId: string) {

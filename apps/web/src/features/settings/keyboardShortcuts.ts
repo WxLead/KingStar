@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { getWorkspacePreference, setWorkspacePreference } from '@/features/workbench/workspacePreferences'
 
 export type ShortcutId = 'toggleSidebar' | 'quoteToAi'
 
@@ -59,7 +60,7 @@ function normalizeBinding(raw: unknown, fallback: ShortcutBinding): ShortcutBind
 
 function loadShortcuts(): ShortcutMap {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = getWorkspacePreference(STORAGE_KEY)
     if (!raw) return { ...DEFAULT_SHORTCUTS }
     const parsed = JSON.parse(raw) as Partial<Record<ShortcutId, unknown>>
     return {
@@ -71,7 +72,7 @@ function loadShortcuts(): ShortcutMap {
   }
 }
 
-let cache: ShortcutMap = loadShortcuts()
+let cache: ShortcutMap | undefined
 
 function emit() {
   for (const l of listeners) l()
@@ -79,16 +80,12 @@ function emit() {
 
 function persist(next: ShortcutMap) {
   cache = next
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
-  } catch {
-    /* ignore */
-  }
+  setWorkspacePreference(STORAGE_KEY, JSON.stringify(next))
   emit()
 }
 
 export function getShortcuts(): ShortcutMap {
-  return cache
+  return cache ??= loadShortcuts()
 }
 
 export function subscribeShortcuts(listener: Listener): () => void {
@@ -102,8 +99,9 @@ export function useKeyboardShortcuts(): ShortcutMap {
 
 export function setShortcut(id: ShortcutId, binding: ShortcutBinding) {
   const nextBinding = normalizeBinding(binding, DEFAULT_SHORTCUTS[id])
-  const prev = cache[id]
-  const next: ShortcutMap = { ...cache, [id]: nextBinding }
+  const current = getShortcuts()
+  const prev = current[id]
+  const next: ShortcutMap = { ...current, [id]: nextBinding }
 
   for (const other of Object.keys(next) as ShortcutId[]) {
     if (other === id) continue

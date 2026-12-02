@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import html as html_lib
+import os
 import re
 import shutil
 import sys
@@ -17,7 +18,8 @@ from pathlib import Path
 import markdown
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-FONTS_DIR = ROOT_DIR / "assets" / "fonts"
+ASSETS_DIR = Path(os.getenv("START_TRANSLATE_ASSETS", "").strip() or ROOT_DIR / "assets")
+FONTS_DIR = ASSETS_DIR / "fonts"
 TIMES_FONT = FONTS_DIR / "TIMES.TTF"
 # Prefer TTF extracted from TTC: Chromium PDF often fails to embed .ttc collections.
 SIMSUN_FONT_TTF = FONTS_DIR / "SIMSUN.TTF"

@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils'
 export type TaskFilter = 'all' | 'busy' | 'ready'
 
 const chipBase =
-  'inline-flex h-[30px] items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-semibold tracking-wide transition duration-150'
+  'inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold transition duration-150'
 
 const OPTIONS: Array<{
   id: TaskFilter
@@ -59,8 +59,8 @@ export default function TaskFilterBar({
                 className={cn(
                   chipBase,
                   selected
-                    ? 'bg-[#4f46e5] text-white shadow-[0_4px_12px_-4px_rgba(79,70,229,0.55)]'
-                    : 'bg-white text-[#5a6086] ring-1 ring-[#e3e6f3] hover:bg-[#f7f8fd] hover:text-[#4f46e5] hover:ring-[#cfd3ef]',
+                    ? 'bg-[#e4e1fa] text-[#47409e] shadow-sm'
+                    : 'bg-white/75 text-[#565b64] hover:bg-white hover:text-[#5851d8]',
                 )}
               >
                 <Icon size={12} />
@@ -68,7 +68,7 @@ export default function TaskFilterBar({
                 <span
                   className={cn(
                     'min-w-[16px] rounded-md px-1 py-px text-center text-[10px] font-bold tabular-nums leading-none',
-                    selected ? 'bg-white/20 text-white' : 'bg-[#eef0fb] text-[#4f46e5]',
+                    selected ? 'bg-white/60 text-[#4f46e5]' : 'bg-[#eef0fb] text-[#4f46e5]',
                   )}
                 >
                   {n}
@@ -82,7 +82,7 @@ export default function TaskFilterBar({
           <button
             type="button"
             onClick={() => onChange('all')}
-            className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-[10px] px-2 text-[12px] font-semibold text-[#9aa0b8] transition hover:bg-white hover:text-[#5a6086] hover:ring-1 hover:ring-[#e3e6f3]"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded px-2 text-[11px] font-semibold text-[#858993] transition hover:bg-white hover:text-[#565b64] hover:ring-1 hover:ring-[#d8dae0]"
           >
             <X size={12} />
             清除

@@ -31,7 +31,6 @@ import {
   Download,
   Type,
 } from 'lucide-react'
-import ReadingPaneHeader from '@/features/reading/ReadingPaneHeader'
 import { NotesSlashCommands } from '@/features/reading/notesSlashCommands'
 import { NotesMath } from '@/features/reading/notesMath'
 import { NotesCallout } from '@/features/reading/notesCallout'
@@ -253,18 +252,18 @@ function ColorPicker({
 export function NotesPane({
   uploadId,
   filename = 'notes',
-  onCollapse,
+  onTitleTextChange,
 }: {
   uploadId: string
   filename?: string
-  onCollapse?: () => void
+  onTitleTextChange?: (text: string) => void
 }) {
-  const [savedAt, setSavedAt] = useState<number | null>(null)
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'local'>('idle')
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const readyRef = useRef(false)
+  const deletedRef = useRef(false)
   const uploadIdRef = useRef(uploadId)
-  uploadIdRef.current = uploadId
+
+  useEffect(() => { uploadIdRef.current = uploadId }, [uploadId])
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -328,16 +327,14 @@ export function NotesPane({
       },
     },
     onUpdate: ({ editor: ed }) => {
-      if (!readyRef.current) return
+      if (!readyRef.current || deletedRef.current) return
       const html = ed.getHTML()
       const json = ed.getJSON()
       if (saveTimer.current) clearTimeout(saveTimer.current)
-      setSaveState('saving')
       saveTimer.current = setTimeout(() => {
+        onTitleTextChange?.(ed.getText())
         void (async () => {
-          const result = await saveNoteDoc(uploadIdRef.current, html, json)
-          setSavedAt(result.updatedAt)
-          setSaveState(result.localOnly ? 'local' : 'saved')
+          await saveNoteDoc(uploadIdRef.current, html, json)
         })()
       }, 400)
     },
@@ -353,17 +350,17 @@ export function NotesPane({
       if (cancelled || !editor || editor.isDestroyed) return
       const html = doc?.html || ''
       editor.commands.setContent(html || '', { emitUpdate: false })
-      setSavedAt(html ? doc?.updatedAt || Date.now() : null)
-      setSaveState(html ? 'saved' : 'idle')
+      onTitleTextChange?.(editor.getText())
       readyRef.current = true
     })()
 
     const persistNow = () => {
-      if (!editor || editor.isDestroyed || !readyRef.current) return
+      if (!editor || editor.isDestroyed || !readyRef.current || deletedRef.current) return
       if (saveTimer.current) {
         clearTimeout(saveTimer.current)
         saveTimer.current = null
       }
+      onTitleTextChange?.(editor.getText())
       void saveNoteDoc(uploadId, editor.getHTML(), editor.getJSON())
     }
     const onVis = () => {
@@ -371,6 +368,17 @@ export function NotesPane({
     }
     document.addEventListener('visibilitychange', onVis)
     window.addEventListener('beforeunload', persistNow)
+    const onDelete = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== uploadId) return
+      deletedRef.current = true
+      if (saveTimer.current) clearTimeout(saveTimer.current)
+      saveTimer.current = null
+    }
+    document.addEventListener('ks:note-delete', onDelete)
+    const onDeleteCancel = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === uploadId) deletedRef.current = false
+    }
+    document.addEventListener('ks:note-delete-cancel', onDeleteCancel)
 
     const unregister = registerNotesImportHandler(({ markdown, title }) => {
       try {
@@ -404,10 +412,12 @@ export function NotesPane({
       unregister()
       document.removeEventListener('visibilitychange', onVis)
       window.removeEventListener('beforeunload', persistNow)
+      document.removeEventListener('ks:note-delete', onDelete)
+      document.removeEventListener('ks:note-delete-cancel', onDeleteCancel)
       persistNow()
       readyRef.current = false
     }
-  }, [editor, uploadId])
+  }, [editor, onTitleTextChange, uploadId])
 
   const setLink = () => {
     if (!editor) return
@@ -458,41 +468,10 @@ export function NotesPane({
           : AlignJustify
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#fafbfe]">
-      <ReadingPaneHeader
-        title="笔记"
-        onCollapse={onCollapse}
-        meta={
-          saveState === 'saving'
-            ? '保存中…'
-            : saveState === 'local'
-              ? '仅本地缓存（服务器未同步）'
-              : savedAt
-                ? `已保存 ${new Date(savedAt).toLocaleTimeString('zh-CN', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}`
-                : '实时排版 · 自动保存'
-        }
-        actions={
-          <button
-            type="button"
-            disabled={!editor}
-            onClick={() => {
-              if (!editor) return
-              const md = tipTapJsonToMarkdown(editor.getJSON())
-              downloadTextFile(notesExportFilename(filename), md || '\n')
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#e4e6f0] bg-white px-2.5 py-1.5 text-[12px] font-semibold text-[#6a70a0] transition hover:border-[#c7c9ef] hover:text-[#4f46e5] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <Download size={13} />
-            导出 MD
-          </button>
-        }
-      />
-
+    <div className="flex h-full min-h-0 flex-col bg-white">
       {editor ? (
-        <div className="flex h-10 shrink-0 flex-wrap items-center gap-0.5 border-b border-[#eceef6] bg-[#f3f4fb] px-2">
+        <div className="ks-reading-pane-toolbar ks-note-toolbar flex shrink-0 items-center px-2">
+          <div className="scrollbar-hidden flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
           <ToolBtn
             title="粗体 (Ctrl/⌘+B)"
             active={editor.isActive('bold')}
@@ -648,10 +627,23 @@ export function NotesPane({
           <ToolBtn title="重做" onClick={() => editor.chain().focus().redo().run()}>
             <Redo2 size={14} />
           </ToolBtn>
+          </div>
+          <button
+            type="button"
+            title="导出 Markdown"
+            aria-label="导出 Markdown"
+            onClick={() => {
+              const md = tipTapJsonToMarkdown(editor.getJSON())
+              downloadTextFile(notesExportFilename(filename), md || '\n')
+            }}
+            className="ml-2 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#5b4fd0] hover:bg-white hover:text-[#4536b8]"
+          >
+            <Download size={15} />
+          </button>
         </div>
       ) : null}
 
-      <div className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto">
+      <div className="ks-note-page scrollbar-hidden min-h-0 flex-1 overflow-y-auto">
         <EditorContent editor={editor} className="h-full min-h-[12rem]" />
       </div>
     </div>

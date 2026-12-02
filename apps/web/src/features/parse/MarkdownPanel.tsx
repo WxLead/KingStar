@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeRaw from 'rehype-raw'
 import rehypeKatex from 'rehype-katex'
-import { Check, ChevronDown, Copy, Download, FileText, Languages, Loader2 } from 'lucide-react'
+import { ArrowLeft, BookOpen, Check, ChevronDown, Copy, Download, FileText, Languages, Loader2 } from 'lucide-react'
 import 'katex/dist/katex.min.css'
 import type { LinkSegment } from '@/features/parse/linkSegments'
 import { rewriteMarkdownImageSrc } from '@/features/parse/markdownImages'
@@ -73,13 +73,13 @@ function ToolBtn({
   return (
     <button
       type="button"
-      title={title}
+      title={title ?? label}
       disabled={disabled}
       onClick={onClick}
-      className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] font-semibold text-[#4f46e5] transition hover:bg-[#eef0fb] disabled:cursor-default disabled:opacity-50"
+      className="inline-flex h-7 w-7 items-center justify-center rounded text-[#4f46e5] transition hover:bg-[#e8e6fb] disabled:cursor-default disabled:opacity-50"
     >
       {children}
-      <span>{label}</span>
+      <span className="sr-only">{label}</span>
     </button>
   )
 }
@@ -90,6 +90,7 @@ export default function MarkdownPanel({
   segments,
   taskId,
   filename,
+  onReconfigure,
   hoverId,
   onHoverSegment,
   onTranslate,
@@ -98,12 +99,14 @@ export default function MarkdownPanel({
   translateProgress,
   mdView,
   onMdViewChange,
+  message,
 }: {
   markdown: string
   zhMarkdown?: string | null
   segments: LinkSegment[]
   taskId?: string | null
   filename?: string
+  onReconfigure: () => void
   hoverId: string | null
   onHoverSegment: (id: string | null) => void
   onTranslate?: () => void | Promise<void>
@@ -113,6 +116,7 @@ export default function MarkdownPanel({
   translateProgress?: { ratio?: number; message?: string } | null
   mdView: MdLangView
   onMdViewChange: (view: MdLangView) => void
+  message?: string | null
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [copied, setCopied] = useState(false)
@@ -185,12 +189,34 @@ export default function MarkdownPanel({
   }, [taskId, showingZh, hasZh, exportPdfName])
 
   const busy = Boolean(translating || exportingPdf || linkingZh)
+  const nextLanguageLabel = showingZh ? '切换到原文' : '切换到译文'
+  const statusMessage = exportMsg || (!translating && !linkingZh ? message : null)
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-center justify-between gap-2 px-5 py-3">
-        <h2 className="text-[15px] font-bold text-ink">解析结果</h2>
-        <div className="flex flex-wrap items-center justify-end gap-0.5">
+    <section aria-label="解析结果" className="ks-parse-result relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div role="group" aria-label="解析操作" className="ks-parse-result-bar flex h-10 shrink-0 items-center gap-2 bg-[#fafafd] px-2">
+        <button
+          type="button"
+          title="重新配置"
+          aria-label="重新配置"
+          onClick={onReconfigure}
+          className="ks-parse-reconfigure inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-semibold text-[#4f46e5] hover:bg-[#e8e6fb]"
+        >
+          <ArrowLeft aria-hidden="true" size={14} />
+          <span>重新配置</span>
+        </button>
+        {hasZh ? (
+          <>
+            <div className="ks-parse-languages inline-flex shrink-0 items-center gap-px rounded-md bg-[#efedf6] p-0.5">
+              <button type="button" aria-pressed={!showingZh} onClick={() => onMdViewChange('en')} disabled={busy} className="h-6 whitespace-nowrap rounded px-1.5 text-[11px] text-[#68657c] aria-pressed:bg-white aria-pressed:font-semibold aria-pressed:text-[#4f46e5]">原文</button>
+              <button type="button" aria-pressed={showingZh} onClick={() => onMdViewChange('zh')} disabled={busy} className="h-6 whitespace-nowrap rounded px-1.5 text-[11px] text-[#68657c] aria-pressed:bg-white aria-pressed:font-semibold aria-pressed:text-[#4f46e5]">译文</button>
+            </div>
+            <button type="button" title={nextLanguageLabel} aria-label={nextLanguageLabel} disabled={busy} onClick={() => onMdViewChange(showingZh ? 'en' : 'zh')} className="ks-parse-language-switch hidden h-7 w-7 shrink-0 place-items-center rounded text-[#4f46e5] hover:bg-[#e8e6fb] disabled:opacity-50">
+              <BookOpen size={14} />
+            </button>
+          </>
+        ) : null}
+        <div className="ks-parse-result-actions ml-auto flex shrink-0 items-center justify-end gap-0.5">
           <ToolBtn
             label={copied ? '已复制' : '复制'}
             onClick={() => void copySource()}
@@ -204,11 +230,12 @@ export default function MarkdownPanel({
               <button
                 type="button"
                 disabled={empty || busy}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] font-semibold text-[#4f46e5] transition hover:bg-[#eef0fb] disabled:cursor-default disabled:opacity-50"
+                title={exportingPdf ? '导出中' : '导出'}
+                aria-label={exportingPdf ? '导出中' : '导出'}
+                className="inline-flex h-7 w-7 items-center justify-center rounded text-[#4f46e5] transition hover:bg-[#e8e6fb] disabled:cursor-default disabled:opacity-50"
               >
                 {exportingPdf ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-                <span>{exportingPdf ? '导出中' : '导出'}</span>
-                <ChevronDown size={12} className="opacity-70" />
+                <ChevronDown size={9} className="-ml-1 opacity-70" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[10.5rem]">
@@ -241,22 +268,18 @@ export default function MarkdownPanel({
         </div>
       </div>
 
-      {exportMsg && (
-        <p className="px-5 pb-1 text-right text-[11px] text-[#b45309]">{exportMsg}</p>
-      )}
-
       {/* Overlay lives OUTSIDE the scroller so it stays pinned while MD scrolls */}
       <div className="relative min-h-0 flex-1">
         <div
           ref={scrollRef}
-          className={`scrollbar-hidden h-full overflow-y-auto px-5 pb-4 ${
+          className={`scrollbar-hidden h-full overflow-y-auto px-3 pb-4 pt-3 ${
             busy ? 'overflow-hidden' : ''
           }`}
         >
           {empty && !busy ? (
             <p className="py-10 text-center text-[14px] text-[#9aa0b8]">暂无 Markdown</p>
           ) : useSegments ? (
-            <div className="space-y-1 rounded-2xl bg-white p-3 text-[14px] leading-relaxed text-ink">
+            <div className="ks-parse-result-document space-y-1 bg-white p-3 text-[13px] leading-relaxed text-ink">
               {segments.map((seg) => {
                 const active = hoverId === seg.id
                 return (
@@ -283,7 +306,7 @@ export default function MarkdownPanel({
             </div>
           ) : (
             !empty && (
-              <article className="md-render rounded-2xl bg-white p-5 text-[14px] leading-relaxed text-ink">
+              <article className="ks-parse-result-document md-render bg-white p-4 text-[13px] leading-relaxed text-ink">
                 <MarkdownBody source={activeMarkdown} taskId={taskId} />
               </article>
             )
@@ -301,32 +324,7 @@ export default function MarkdownPanel({
         {exportingPdf && <BusyOverlay kind="export" />}
       </div>
 
-      {hasZh && (
-        <div className="flex shrink-0 items-center justify-center border-t border-[#eceef6] bg-[#fafbfe] px-4 py-2.5">
-          <div className="inline-flex rounded-xl bg-[#eef0fb] p-0.5">
-            <button
-              type="button"
-              onClick={() => onMdViewChange('en')}
-              disabled={busy}
-              className={`rounded-lg px-4 py-1.5 text-[12px] font-semibold transition ${
-                mdView === 'en' ? 'bg-white text-[#4f46e5] shadow-sm' : 'text-[#6a70a0]'
-              }`}
-            >
-              原文
-            </button>
-            <button
-              type="button"
-              onClick={() => onMdViewChange('zh')}
-              disabled={busy}
-              className={`rounded-lg px-4 py-1.5 text-[12px] font-semibold transition ${
-                mdView === 'zh' ? 'bg-white text-[#4f46e5] shadow-sm' : 'text-[#6a70a0]'
-              }`}
-            >
-              译文
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
+      {statusMessage && <p role="status" className={`max-h-20 shrink-0 overflow-y-auto break-words bg-[#fafafd] px-3 py-1.5 text-[11px] ${exportMsg ? 'text-[#9b450a]' : 'text-[#615688]'}`}>{statusMessage}</p>}
+    </section>
   )
 }

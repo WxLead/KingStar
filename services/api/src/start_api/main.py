@@ -24,7 +24,6 @@ TaskStatus = Literal["queued", "parsing", "translating", "done", "failed"]
 DATA_DIR = Path(os.getenv("START_DATA_DIR", Path(__file__).resolve().parents[2] / ".data"))
 UPLOAD_DIR = DATA_DIR / "uploads"
 TASK_DIR = DATA_DIR / "tasks"
-MINERU_API_URL = os.getenv("MINERU_API_URL", "http://127.0.0.1:8000")
 # Fallback when task uses *-http-client but client omitted server_url
 MINERU_VLM_SERVER_URL = os.getenv("MINERU_VLM_SERVER_URL", "http://127.0.0.1:30000")
 
@@ -242,12 +241,13 @@ def _list_upload_metas_raw() -> list[dict[str, Any]]:
 
 
 def _list_upload_metas() -> list[dict[str, Any]]:
-    return _merge_library_fields(_list_upload_metas_raw())
+    archived = library_db.archived_ids("paper")
+    return _merge_library_fields([item for item in _list_upload_metas_raw() if item["upload_id"] not in archived])
 
 
 configure_library(
     resolve_search_corpus=_search_corpus_for,
-    list_upload_ids=lambda: [m["upload_id"] for m in _list_upload_metas_raw()],
+    list_upload_ids=lambda: [m["upload_id"] for m in _list_upload_metas_raw() if m["upload_id"] not in library_db.archived_ids("paper")],
 )
 
 
@@ -392,7 +392,9 @@ def _run_task(task_id: str) -> None:
         else:
             from start_parse import MinerUClient
 
-            client = MinerUClient(MINERU_API_URL)
+            from start_api.mineru_config import load_mineru_base_url
+
+            client = MinerUClient(load_mineru_base_url())
             result = client.parse_file(
                 upload_path,
                 backend=backend,
@@ -698,10 +700,13 @@ def _run_link_zh_only(task_id: str) -> None:
 @app.get("/api/v1/health")
 def health() -> dict[str, Any]:
     mineru = "unknown"
+    mineru_url = ""
     try:
         from start_parse import MinerUClient
+        from start_api.mineru_config import load_mineru_base_url
 
-        MinerUClient(MINERU_API_URL).health()
+        mineru_url = load_mineru_base_url()
+        MinerUClient(mineru_url).health()
         mineru = "up"
     except Exception:
         mineru = "down"
@@ -726,6 +731,7 @@ def health() -> dict[str, Any]:
     return {
         "ok": True,
         "mineru": mineru,
+        "mineru_url": mineru_url,
         "translate": translate,
         "llm": llm,
         "data_dir": str(DATA_DIR.resolve()),
@@ -869,6 +875,57 @@ def delete_upload(upload_id: str) -> dict[str, Any]:
     return {"ok": True, "upload_id": upload_id, "removed_tasks": removed_tasks}
 
 
+class ArchivePurgeItem(BaseModel):
+    kind: Literal["paper", "note", "session"]
+    item_id: str = Field(min_length=1)
+
+
+class ArchivePurgeRequest(BaseModel):
+    items: list[ArchivePurgeItem] = Field(min_length=1, max_length=1000)
+
+
+@app.post("/api/v1/archive/purge")
+def purge_archived_items(body: ArchivePurgeRequest) -> dict[str, Any]:
+    """Permanently remove selected archived records and their stored content."""
+    unique = list({(item.kind, item.item_id): item for item in body.items}.values())
+    for item in unique:
+        if item.kind == "paper":
+            try:
+                if str(uuid.UUID(item.item_id)) != item.item_id:
+                    raise ValueError("non-canonical upload ID")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="invalid archived paper ID") from exc
+        if item.kind == "session":
+            session = agent_session_log.get_session(item.item_id)
+            archived = session is not None and session["status"] == "archived"
+        else:
+            archived = library_db.is_archived_item(item.kind, item.item_id)
+        if not archived:
+            raise HTTPException(status_code=404, detail=f"archived {item.kind} not found: {item.item_id}")
+
+    # Notes first: a paper deletion also removes its associated note.
+    order = {"note": 0, "paper": 1, "session": 2}
+    deleted: list[dict[str, str]] = []
+    failed: list[dict[str, str]] = []
+    for item in sorted(unique, key=lambda entry: order[entry.kind]):
+        try:
+            if item.kind == "note":
+                if not library_db.purge_archived_note(item.item_id):
+                    raise RuntimeError("archived note no longer exists")
+            elif item.kind == "paper":
+                if _upload_dir(item.item_id).exists():
+                    delete_upload(item.item_id)
+                else:
+                    library_db.delete_paper_data(item.item_id)
+            else:
+                if not agent_session_log.delete_session(item.item_id):
+                    raise RuntimeError("archived session no longer exists")
+            deleted.append({"kind": item.kind, "item_id": item.item_id})
+        except Exception as exc:  # noqa: BLE001
+            failed.append({"kind": item.kind, "item_id": item.item_id, "error": str(exc)})
+    return {"deleted": deleted, "failed": failed}
+
+
 @app.get("/api/v1/uploads/{upload_id}/file")
 def get_upload_file(upload_id: str) -> FileResponse:
     """Serve original uploaded bytes for in-app preview."""
@@ -962,135 +1019,6 @@ class ExportPdfRequest(BaseModel):
     """Export Markdown via translate `export_pdf` (same as CLI `direct` PDF step)."""
 
     source: str = Field(default="en", description="en = document.md, zh = document_zh.md")
-
-
-class LayoutSaveRequest(BaseModel):
-    """Persist manual layout corrections (Plan A)."""
-
-    middle: dict[str, Any]
-    content_list: list[Any]
-
-
-def _img_names_from_content_list(content_list: list[Any]) -> set[str]:
-    names: set[str] = set()
-    for item in content_list:
-        if not isinstance(item, dict):
-            continue
-        path = str(item.get("img_path") or "").replace("\\", "/").strip()
-        if not path:
-            continue
-        name = Path(path).name
-        if name and name not in {".", ".."}:
-            names.add(name)
-    return names
-
-
-@app.put("/api/v1/tasks/{task_id}/layout")
-def save_task_layout(task_id: str, body: LayoutSaveRequest) -> dict[str, Any]:
-    """Save edited middle.json + content_list.json and rebuild document.md."""
-    task = _load_task(task_id)
-    if not task:
-        raise HTTPException(status_code=404, detail="task not found")
-    if task.get("status") in {"queued", "parsing", "translating"}:
-        raise HTTPException(status_code=409, detail=f"task is busy ({task.get('status')})")
-
-    work = _task_path(task_id)
-    if not (work / "middle.json").is_file() and not (work / "content_list.json").is_file():
-        raise HTTPException(status_code=400, detail="no layout artifacts to edit")
-
-    from start_api.layout_rebuild import rebuild_markdown_from_content_list
-
-    middle_path = work / "middle.json"
-    cl_path = work / "content_list.json"
-    md_path = work / "document.md"
-
-    old_names: set[str] = set()
-    if cl_path.is_file():
-        try:
-            old_cl = json.loads(cl_path.read_text(encoding="utf-8"))
-            if isinstance(old_cl, list):
-                old_names = _img_names_from_content_list(old_cl)
-        except Exception:
-            old_names = set()
-
-    middle_path.write_text(
-        json.dumps(body.middle, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    cl_path.write_text(
-        json.dumps(body.content_list, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    md_path.write_text(
-        rebuild_markdown_from_content_list(body.content_list),
-        encoding="utf-8",
-    )
-
-    # Drop image files no longer referenced by content_list
-    new_names = _img_names_from_content_list(
-        body.content_list if isinstance(body.content_list, list) else []
-    )
-    img_dir = work / "images"
-    if img_dir.is_dir():
-        for name in old_names - new_names:
-            try:
-                p = img_dir / name
-                if p.is_file():
-                    p.unlink()
-            except Exception:
-                pass
-
-    # Stale ZH link segments / translation no longer match English layout
-    for stale in (work / "content_list_zh.json",):
-        if stale.is_file():
-            stale.unlink()
-
-    result = task.get("result") if isinstance(task.get("result"), dict) else {}
-    result["markdown_url"] = f"/api/v1/tasks/{task_id}/artifacts/markdown"
-    result["middle_json_url"] = f"/api/v1/tasks/{task_id}/artifacts/middle_json"
-    result["content_list_url"] = f"/api/v1/tasks/{task_id}/artifacts/content_list"
-    result.pop("content_list_zh_url", None)
-    task["result"] = result
-    task["updated_at"] = _now()
-    _save_task(task)
-
-    return {
-        "ok": True,
-        "task_id": task_id,
-        "zh_stale": (work / "document_zh.md").is_file(),
-    }
-
-
-@app.post("/api/v1/tasks/{task_id}/images")
-async def upload_task_image(
-    task_id: str,
-    file: UploadFile = File(...),
-) -> dict[str, Any]:
-    """Upload a cropped figure (e.g. from image_body edit) into the task images/ folder."""
-    task = _load_task(task_id)
-    if not task:
-        raise HTTPException(status_code=404, detail="task not found")
-    if task.get("status") in {"queued", "parsing", "translating"}:
-        raise HTTPException(status_code=409, detail=f"task is busy ({task.get('status')})")
-
-    raw_name = Path(file.filename or "crop.png").name
-    suf = Path(raw_name).suffix.lower()
-    if suf not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
-        suf = ".png"
-    safe = f"edit_{uuid.uuid4().hex[:12]}{suf}"
-    img_dir = _task_path(task_id) / "images"
-    img_dir.mkdir(parents=True, exist_ok=True)
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=400, detail="empty image")
-    if len(data) > 40 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="image too large")
-    (img_dir / safe).write_bytes(data)
-    return {
-        "filename": safe,
-        "img_path": f"images/{safe}",
-        "url": f"/api/v1/tasks/{task_id}/images/{safe}",
-    }
 
 
 @app.post("/api/v1/tasks/{task_id}/retry", response_model=TaskCreateResponse)
@@ -1289,6 +1217,41 @@ from start_api.llm_config import (
     public_llm_settings,
     save_llm_settings,
 )
+from start_api.mineru_config import (
+    MinerUProbeRequest,
+    MinerUProbeResult,
+    MinerUSettingsPublic,
+    MinerUSettingsUpdate,
+    probe_mineru,
+    public_mineru_settings,
+    save_mineru_settings,
+)
+
+
+@app.get("/api/v1/settings/mineru", response_model=MinerUSettingsPublic)
+def get_mineru_settings_route() -> MinerUSettingsPublic:
+    """Return the effective MinerU endpoint and its configuration source."""
+    return public_mineru_settings()
+
+
+@app.put("/api/v1/settings/mineru", response_model=MinerUSettingsPublic)
+def put_mineru_settings(body: MinerUSettingsUpdate) -> MinerUSettingsPublic:
+    """Persist a MinerU endpoint. New parse tasks use it immediately."""
+    try:
+        return save_mineru_settings(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"无法写入设置文件: {exc}") from exc
+
+
+@app.post("/api/v1/settings/mineru/check", response_model=MinerUProbeResult)
+def check_mineru_settings(body: MinerUProbeRequest | None = None) -> MinerUProbeResult:
+    """Check saved or unsaved MinerU endpoint values without changing settings."""
+    try:
+        return probe_mineru(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/settings/llm", response_model=LlmSettingsPublic)
@@ -1522,6 +1485,11 @@ configure_agent(
         resolve_upload_id_for_task=lambda tid: (_load_task(tid) or {}).get("upload_id"),
     )
 )
+
+# The desktop launcher enables this after every API/MCP route has been registered.
+from start_api.web_app import mount_bundled_web  # noqa: E402
+
+mount_bundled_web(app, workspace_path=DATA_DIR / "workspace-preferences.json")
 
 
 def main() -> None:

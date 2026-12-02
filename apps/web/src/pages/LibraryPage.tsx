@@ -1,17 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
+import { toast } from 'sonner'
 import {
-  Library,
-  ArrowRight,
-  LayoutList,
-  Clock3,
-  BookMarked,
   Star,
   Pencil,
   GripVertical,
 } from 'lucide-react'
-import ListPageHero from '@/features/layout/ListPageHero'
 import {
   sectionToolbarInner,
   toolbarCountBadge,
@@ -19,43 +13,52 @@ import {
   toolbarSurface,
 } from '@/features/layout/toolbarChrome'
 import PaperMetaDialog from '@/features/library/PaperMetaDialog'
-import ShelfFilterBar, {
+import { useImportLiterature } from '@/features/library/ImportLiteratureDialog'
+import { appPrompt } from '@/features/ui/app-modal'
+import { addLibraryTaxonomy } from '@/features/library/libraryTaxonomy'
+import { suspendNoteAutosave } from '@/features/reading/notesStorage'
+import LibraryWorkspaceView from '@/features/library/LibraryWorkspaceView'
+import { getLibraryScope, subscribeLibraryScope } from '@/features/library/libraryScope'
+import {
   applyShelfFilters,
   EMPTY_SHELF_FILTERS,
   type ShelfFilters,
 } from '@/features/library/ShelfFilterBar'
-import { groupShelfItems, type ShelfArrange } from '@/features/library/shelfArrange'
+import { groupShelfItems } from '@/features/library/shelfArrange'
 import {
   loadLibraryOrder,
-  moveVisibleInOrder,
   saveLibraryOrder,
   sortByLibraryOrder,
   syncLibraryOrder,
 } from '@/features/library/shelfOrder'
-import { BookCover, BookShelfRow } from '@/features/reading/bookCover'
-import {
-  formatOpenedAt,
-  listRecentReads,
-} from '@/features/reading/readingRecent'
+import { BookCover } from '@/features/reading/bookCover'
+import { listRecentReads, subscribeRecentReads } from '@/features/reading/readingRecent'
 import { useUploads } from '@/features/uploads/UploadsContext'
 import { resolveStage } from '@/features/uploads/pipelineStage'
 import {
+  archiveLibraryItem,
   identifyPaper,
+  patchPaperLibrary,
   paperDisplayTitle,
   reindexLibrary,
   setPaperFavorite,
   type UploadItem,
 } from '@/services/api'
 import { cn } from '@/lib/utils'
+import { useWorkbench } from '@/features/workbench/WorkbenchContext'
 
+const sortColumns = {
+  title: { label: '标题', action: '按标题排序', initial: 'asc' },
+  year: { label: '年份', action: '按年份排序', initial: 'desc' },
+  venue: { label: '来源', action: '按出版类型排序', initial: 'asc' },
+} as const
+
+type LibrarySort = { field: keyof typeof sortColumns; direction: 'asc' | 'desc' }
+const titleCollator = new Intl.Collator('zh', { numeric: true, sensitivity: 'base' })
 function canEnterReading(item: UploadItem): boolean {
   if (!item.last_task_id) return false
   const stage = resolveStage(item)
   return stage === 'parsed' || stage === 'completed' || stage === 'failed' || stage === 'translating'
-}
-
-function itemHasNotes(item: UploadItem): boolean {
-  return Boolean(item.has_notes)
 }
 
 function needsIdentify(item: UploadItem): boolean {
@@ -187,7 +190,7 @@ function ShelfCard({
   )
 }
 
-function ShelfGrid({
+export function ShelfGrid({
   items,
   onOpen,
   onEdit,
@@ -251,7 +254,7 @@ function ShelfGrid({
   )
 }
 
-function PaneHeader({
+export function PaneHeader({
   icon,
   title,
   count,
@@ -279,14 +282,33 @@ function PaneHeader({
 }
 
 export default function LibraryPage() {
-  const navigate = useNavigate()
-  const { items, loading, error, setSelectedId, refresh } = useUploads()
+  const { openPath, forgetPaper } = useWorkbench()
+  const { openImport } = useImportLiterature()
+  const { items, loading, error, busyId, refresh, parseLayout } = useUploads()
   const [filters, setFilters] = useState<ShelfFilters>(EMPTY_SHELF_FILTERS)
-  const [arrange, setArrange] = useState<ShelfArrange>('flat')
+  const [scope, setScope] = useState(getLibraryScope)
+  const [sort, setSort] = useState<LibrarySort | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [recent, setRecent] = useState(listRecentReads)
+  useEffect(() => subscribeRecentReads(() => setRecent(listRecentReads())), [])
+  useEffect(() => subscribeLibraryScope(setScope), [])
+  const [query, setQuery] = useState('')
   const [metaItem, setMetaItem] = useState<UploadItem | null>(null)
-  const [libraryOrder, setLibraryOrder] = useState<string[]>(() => loadLibraryOrder())
-  const autoIdentifyDone = useState(() => ({ current: false }))[0]
+  const autoIdentifyDoneRef = useRef(false)
   const [identifyBanner, setIdentifyBanner] = useState<string | null>(null)
+
+  useEffect(() => {
+    const onImported = (event: Event) => {
+      const uploadId = (event as CustomEvent<{ uploadId?: string }>).detail?.uploadId
+      if (!uploadId) return
+      setSelectedId(uploadId)
+      setQuery('')
+      setFilters(EMPTY_SHELF_FILTERS)
+      setSort(null)
+    }
+    window.addEventListener('kingstar:paper-imported', onImported)
+    return () => window.removeEventListener('kingstar:paper-imported', onImported)
+  }, [])
 
   useEffect(() => {
     void reindexLibrary().catch(() => undefined)
@@ -294,13 +316,13 @@ export default function LibraryPage() {
 
   // Backfill identify for already-parsed papers missing metadata
   useEffect(() => {
-    if (loading || autoIdentifyDone.current) return
+    if (loading || autoIdentifyDoneRef.current) return
     const targets = items.filter((i) => canEnterReading(i) && needsIdentify(i)).slice(0, 8)
     if (!targets.length) {
-      if (items.length > 0) autoIdentifyDone.current = true
+      if (items.length > 0) autoIdentifyDoneRef.current = true
       return
     }
-    autoIdentifyDone.current = true
+    autoIdentifyDoneRef.current = true
     let cancelled = false
     void (async () => {
       setIdentifyBanner(`正在补全元数据（0/${targets.length}）…`)
@@ -330,61 +352,76 @@ export default function LibraryPage() {
     return () => {
       cancelled = true
     }
-  }, [items, loading, refresh, autoIdentifyDone])
+  }, [items, loading, refresh])
 
-  const readable = useMemo(() => items.filter(canEnterReading), [items])
-  const pending = useMemo(() => items.filter((i) => !canEnterReading(i)), [items])
+  // Imported originals belong to the library before MinerU has parsed them.
+  const libraryItems = items
 
-  // Keep persisted order in sync with known readable papers
-  useEffect(() => {
-    const ids = readable.map((i) => i.upload_id)
-    setLibraryOrder((prev) => {
-      const next = syncLibraryOrder(prev, ids)
-      if (next.length === prev.length && next.every((id, i) => id === prev[i])) return prev
-      saveLibraryOrder(next)
-      return next
-    })
-  }, [readable])
+  // Keep persisted order in sync with every imported paper.
+  const libraryOrder = useMemo(() => syncLibraryOrder(loadLibraryOrder(), libraryItems.map((item) => item.upload_id)), [libraryItems])
+  useEffect(() => { saveLibraryOrder(libraryOrder) }, [libraryOrder])
 
   const recentPairs = useMemo(() => {
-    const byId = new Map(readable.map((i) => [i.upload_id, i]))
-    return listRecentReads()
+    const byId = new Map(libraryItems.map((i) => [i.upload_id, i]))
+    return recent
       .map((r) => {
         const item = byId.get(r.uploadId)
         return item ? { item, openedAt: r.openedAt } : null
       })
       .filter(Boolean) as Array<{ item: UploadItem; openedAt: number }>
-  }, [readable])
+  }, [libraryItems, recent])
 
   const shelfItems = useMemo(() => {
-    const list = applyShelfFilters([...readable], filters)
+    const recentIds = new Set(recentPairs.map(({ item }) => item.upload_id))
+    const needle = query.trim().toLowerCase()
+    const filterScope = scope
+    const list = applyShelfFilters([...libraryItems], filters).filter((item) => {
+      if (filterScope === 'favorites' && !item.favorited) return false
+      if (filterScope === 'recent' && !recentIds.has(item.upload_id)) return false
+      if (filterScope === 'notes' && !item.has_notes) return false
+      if (filterScope.startsWith('folder:') && item.folder !== filterScope.slice(7)) return false
+      if (filterScope.startsWith('tag:') && !item.tags?.includes(filterScope.slice(4))) return false
+      if (!needle) return true
+      return [
+        paperDisplayTitle(item),
+        item.filename,
+        item.venue,
+        item.doi,
+        ...(item.authors || []),
+        ...(item.tags || []),
+      ]
+        .filter(Boolean)
+        .some((value) => String(value).toLowerCase().includes(needle))
+    })
     return sortByLibraryOrder(list, libraryOrder)
-  }, [readable, filters, libraryOrder])
+  }, [libraryItems, filters, libraryOrder, query, recentPairs, scope])
 
-  const shelfGroups = useMemo(
-    () => groupShelfItems(shelfItems, arrange),
-    [shelfItems, arrange],
-  )
+  const tableRows = useMemo(() => {
+    if (!sort) return shelfItems
+    if (sort.field === 'title') {
+      const direction = sort.direction === 'asc' ? 1 : -1
+      return [...shelfItems].sort((a, b) => direction * titleCollator.compare(paperDisplayTitle(a), paperDisplayTitle(b)))
+    }
+    const groups = groupShelfItems(shelfItems, sort.field)
+    if (sort.direction === sortColumns[sort.field].initial) return groups.flatMap(({ items }) => items)
+    const unknown = groups.find(({ key }) => key === 'unknown')
+    const reversed = groups.filter(({ key }) => key !== 'unknown').reverse()
+    if (unknown) reversed.push(unknown)
+    return reversed.flatMap(({ items }) => items)
+  }, [shelfItems, sort])
 
-  const onFiltersChange = (next: ShelfFilters) => {
-    setFilters(next)
-    // Linkage: first pick of year/type switches arrange mode
-    if (next.years.length > 0 && filters.years.length === 0) setArrange('year')
-    else if (next.venueTypes.length > 0 && filters.venueTypes.length === 0) setArrange('venue')
-  }
-
-  const onReorderShelf = (activeId: string, overId: string, scopeIds?: string[]) => {
-    const visibleIds = scopeIds ?? shelfItems.map((i) => i.upload_id)
-    setLibraryOrder((prev) => {
-      const next = moveVisibleInOrder(prev, visibleIds, activeId, overId)
-      saveLibraryOrder(next)
-      return next
+  const toggleSort = (field: LibrarySort['field']) => {
+    const { initial } = sortColumns[field]
+    setSort((previous) => {
+      if (previous?.field !== field) return { field, direction: initial }
+      if (previous.direction !== initial) return null
+      return { field, direction: initial === 'asc' ? 'desc' : 'asc' }
     })
   }
 
   const openReading = (item: UploadItem) => {
     setSelectedId(item.upload_id)
-    navigate(`/read/${item.upload_id}`)
+    openPath(`/read/${encodeURIComponent(item.upload_id)}`)
   }
 
   const toggleFavorite = async (item: UploadItem) => {
@@ -396,233 +433,92 @@ export default function LibraryPage() {
     }
   }
 
-  const showDual = !loading && !error && readable.length > 0
-  const showGlobalEmpty = !loading && !error && items.length === 0
-  const showPendingOnly = !loading && !error && items.length > 0 && readable.length === 0
+  const categorizePaper = async (item: UploadItem) => {
+    const value = await appPrompt({ title: '归入分类', description: '输入分类名称；留空可移出当前分类。', defaultValue: item.folder || '', placeholder: '分类名称', confirmLabel: '保存', allowEmpty: true })
+    if (value === null) return
+    const folder = value.trim()
+    try {
+      await patchPaperLibrary(item.upload_id, { folder: folder || null })
+      if (folder) addLibraryTaxonomy('folders', folder)
+      await refresh()
+      toast.success(folder ? `已归入「${folder}」` : '已移出分类')
+    } catch (cause) {
+      toast.error('无法更新分类', { description: cause instanceof Error ? cause.message : '请稍后重试' })
+    }
+  }
+
+  const tagPaper = async (item: UploadItem) => {
+    const value = await appPrompt({ title: '编辑文献标签', description: '多个标签用逗号分隔。', defaultValue: item.tags?.join('，') || '', placeholder: '例如：视觉推理，多模态', confirmLabel: '保存', allowEmpty: true })
+    if (value === null) return
+    const tags = [...new Set(value.split(/[,，]/).map((part) => part.trim().replace(/^#/, '')).filter(Boolean))]
+    try {
+      await patchPaperLibrary(item.upload_id, { tags })
+      tags.forEach((tag) => addLibraryTaxonomy('tags', tag))
+      await refresh()
+      toast.success('标签已更新')
+    } catch (cause) {
+      toast.error('无法更新标签', { description: cause instanceof Error ? cause.message : '请稍后重试' })
+    }
+  }
+
+  const startMineru = async (item: UploadItem) => {
+    try {
+      await parseLayout(item.upload_id, { parse_backend: 'pipeline' })
+      toast.info('MinerU 已在后台开始解析', { description: paperDisplayTitle(item) })
+    } catch (cause) {
+      toast.error('无法启动 MinerU 解析', { description: cause instanceof Error ? cause.message : '请稍后重试' })
+    }
+  }
+
+  const archivePaper = async (item: UploadItem) => {
+    const title = paperDisplayTitle(item)
+    const resumeAutosave = await suspendNoteAutosave(item.upload_id)
+    try {
+      await archiveLibraryItem('paper', item.upload_id, title)
+      await refresh()
+      forgetPaper(item.upload_id)
+      setSelectedId((current) => current === item.upload_id ? null : current)
+      toast.success('文献已归档', { description: title })
+    } catch (cause) {
+      resumeAutosave()
+      toast.error('归档文献失败', { description: cause instanceof Error ? cause.message : '请稍后重试' })
+    }
+  }
+
+  const selectedItem = tableRows.find((item) => item.upload_id === selectedId) ?? tableRows[0]
 
   return (
-    <div className="relative z-10 flex h-full min-h-0 flex-col">
-      <ListPageHero
-        title="我的文献"
-        icon={<Library size={20} strokeWidth={2} />}
-        action={
-          <button
-            type="button"
-            onClick={() => navigate('/tasks')}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#e4e6f0] bg-white px-3 py-2 text-[13px] font-semibold text-[#6a70a0] transition hover:border-[#c7d2fe] hover:text-[#4176e6]"
-          >
-            <LayoutList size={14} />
-            任务管理
-          </button>
-        }
-      />
-
-      <div className="relative min-h-0 flex-1 overflow-hidden rounded-2xl border border-[#e4e8f0] bg-white/90 shadow-sm">
-        <div
-          className="pointer-events-none absolute inset-0 opacity-[0.35]"
-          style={{
-            backgroundImage:
-              'radial-gradient(circle at 18% 12%, #e4e7fb 0%, transparent 42%), radial-gradient(circle at 88% 70%, #ebe4f6 0%, transparent 36%)',
-          }}
-          aria-hidden
-        />
-
-        {identifyBanner ? (
-          <p className="relative border-b border-[#eceef6] bg-[#fafbff] px-6 py-2.5 text-[12px] text-[#6a70a0]">
-            {identifyBanner}
-          </p>
-        ) : null}
-
-        {loading && (
-          <p className="relative px-6 py-5 text-[14px] text-[#9aa0b8]">整理文献…</p>
-        )}
-        {error && <p className="relative px-6 py-5 text-[14px] text-[#b45309]">{error}</p>}
-
-        {showGlobalEmpty && (
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="relative mx-auto flex max-w-md flex-col items-center px-6 py-16 text-center"
-          >
-            <motion.div
-              animate={{ y: [0, -5, 0] }}
-              transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
-              className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-[#eef0fd] to-[#e4e6fb] shadow-sm"
-            >
-              <Library size={28} className="text-[#4f46e5]" />
-            </motion.div>
-            <p className="mt-5 text-[16px] font-semibold text-ink">还没有文献</p>
-            <p className="mt-1.5 text-[14px] leading-relaxed text-[#9aa0b8]">
-              先在工作区上传并完成版面分析，可阅读的文献会出现在这里。
-            </p>
-            <button
-              type="button"
-              onClick={() => navigate('/parse')}
-              className="mt-5 rounded-xl bg-[#4f46e5] px-4 py-2 text-[13px] font-semibold text-white transition hover:opacity-95"
-            >
-              前往上传
-            </button>
-          </motion.div>
-        )}
-
-        {showPendingOnly && (
-          <motion.div
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="relative mx-auto max-w-lg px-4 py-14 text-center"
-          >
-            <p className="text-[16px] font-semibold text-ink">还没有可阅读的文献</p>
-            <p className="mt-2 text-[14px] leading-relaxed text-[#9aa0b8]">
-              有 {pending.length} 篇仍在解析或等待处理。去任务管理跟进进度后，即可在此阅读。
-            </p>
-            <Link
-              to="/tasks"
-              className="mt-5 inline-flex items-center gap-1.5 rounded-xl bg-[#4f46e5] px-4 py-2 text-[13px] font-semibold text-white"
-            >
-              打开任务管理
-              <ArrowRight size={14} />
-            </Link>
-          </motion.div>
-        )}
-
-        {showDual && (
-          <div className="relative flex h-full min-h-0 flex-col">
-            <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-2 md:overflow-hidden">
-              <aside className="flex max-h-[42vh] min-h-0 flex-col overflow-hidden border-[#e8e9f4] md:max-h-none md:border-r">
-                <PaneHeader
-                  icon={<Clock3 size={13} />}
-                  title="最近阅读"
-                  count={recentPairs.length}
-                />
-                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 [scrollbar-width:thin] [scrollbar-color:#c9cce4_transparent]">
-                  {recentPairs.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-[#dfe1f4] bg-white/40 px-4 py-10 text-center">
-                      <p className="text-[13px] font-medium text-[#6a70a0]">暂无最近阅读</p>
-                      <p className="mt-1 text-[12px] leading-relaxed text-[#9aa0b8]">
-                        从右侧点开一篇，下次就能从这里继续。
-                      </p>
-                    </div>
-                  ) : (
-                    <motion.div
-                      initial="hidden"
-                      animate="show"
-                      variants={{
-                        hidden: {},
-                        show: { transition: { staggerChildren: 0.04 } },
-                      }}
-                      className="flex flex-col gap-2"
-                    >
-                      {recentPairs.map(({ item, openedAt }) => {
-                        const title = paperDisplayTitle(item)
-                        const hasNotes = itemHasNotes(item)
-                        return (
-                          <BookShelfRow
-                            key={item.upload_id}
-                            title={title}
-                            uploadId={item.upload_id}
-                            hasZh={item.has_zh}
-                            hasNotes={hasNotes}
-                            venue={item.venue}
-                            venueType={item.venue_type}
-                            arxivId={item.arxiv_id}
-                            subtitle={formatOpenedAt(openedAt)}
-                            meta={`${item.has_zh ? '原文 · 译文' : '原文'}${hasNotes ? ' · 笔记' : ''}`}
-                            onClick={() => openReading(item)}
-                          />
-                        )
-                      })}
-                    </motion.div>
-                  )}
-                </div>
-              </aside>
-
-              <section className="flex min-h-0 min-w-0 flex-col overflow-hidden border-t border-[#e8e9f4] md:border-t-0">
-                <PaneHeader
-                  icon={<BookMarked size={13} />}
-                  title="全部文献"
-                  count={shelfItems.length}
-                  trailing={
-                    <ShelfFilterBar
-                      items={readable}
-                      filters={filters}
-                      onChange={onFiltersChange}
-                      arrange={arrange}
-                      onArrangeChange={setArrange}
-                    />
-                  }
-                />
-                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 [scrollbar-width:thin] [scrollbar-color:#c9cce4_transparent]">
-                  {shelfItems.length === 0 ? (
-                    <p className="py-16 text-center text-[14px] text-[#9aa0b8]">没有符合筛选的文献</p>
-                  ) : arrange === 'flat' ? (
-                    <ShelfGrid
-                      items={shelfItems}
-                      onOpen={openReading}
-                      onEdit={setMetaItem}
-                      onToggleFavorite={(item) => void toggleFavorite(item)}
-                      reorderable
-                      onReorder={onReorderShelf}
-                    />
-                  ) : (
-                    <div className="flex flex-col gap-5">
-                      {shelfGroups.map((group) => (
-                        <section key={group.key} className="min-w-0">
-                          <div className="mb-2.5 flex items-baseline gap-2 px-0.5">
-                            <h3 className="text-[13px] font-bold tracking-wide text-[#2f3358]">
-                              {group.label}
-                            </h3>
-                            <span className="text-[11px] font-semibold tabular-nums text-[#9aa0b8]">
-                              {group.items.length}
-                            </span>
-                          </div>
-                          <ShelfGrid
-                            items={group.items}
-                            onOpen={openReading}
-                            onEdit={setMetaItem}
-                            onToggleFavorite={(item) => void toggleFavorite(item)}
-                            reorderable
-                            onReorder={(activeId, overId) =>
-                              onReorderShelf(
-                                activeId,
-                                overId,
-                                group.items.map((i) => i.upload_id),
-                              )
-                            }
-                          />
-                        </section>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </section>
-            </div>
-
-            {pending.length > 0 ? (
-              <div className="shrink-0 border-t border-[#e8e9f4] bg-white/70 px-4 py-2.5 backdrop-blur-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[13px] text-[#6a70a0]">
-                    还有 <span className="font-semibold text-ink">{pending.length}</span> 篇尚未就绪
-                  </p>
-                  <Link
-                    to="/tasks"
-                    className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#4f46e5] hover:underline"
-                  >
-                    去任务管理
-                    <ArrowRight size={14} />
-                  </Link>
-                </div>
-              </div>
-            ) : null}
-          </div>
-        )}
-      </div>
-
+    <div className="relative z-10 flex h-full min-h-0 flex-col bg-white">
+      {identifyBanner && <p className="shrink-0 border-b border-[#eceef6] bg-[#fafbff] px-4 py-2 text-[11px] text-[#6a70a0]">{identifyBanner}</p>}
+      {loading && <p className="px-5 py-6 text-[12px] text-[#858ba0]">整理文献…</p>}
+      {error && <p className="px-5 py-6 text-[12px] text-[#b45309]">{error}</p>}
+      {!loading && !error && <LibraryWorkspaceView
+        allItems={libraryItems}
+        rows={tableRows}
+        selectedItem={selectedItem}
+        onSelect={setSelectedId}
+        query={query}
+        onQueryChange={setQuery}
+        filters={filters}
+        onFiltersChange={setFilters}
+        sort={sort}
+        onSort={toggleSort}
+        scope={scope}
+        onImport={openImport}
+        onOpen={openReading}
+        onEdit={setMetaItem}
+        onFavorite={(item) => { void toggleFavorite(item) }}
+        onCategorize={(item) => { void categorizePaper(item) }}
+        onTag={(item) => { void tagPaper(item) }}
+        onParse={(item) => { void startMineru(item) }}
+        onArchive={(item) => { void archivePaper(item) }}
+        onOpenNote={(item) => openPath('/note/paper/' + encodeURIComponent(item.upload_id))}
+        busyId={busyId}
+      />}
       <PaperMetaDialog
         item={metaItem}
         open={Boolean(metaItem)}
-        onOpenChange={(open) => {
-          if (!open) setMetaItem(null)
-        }}
+        onOpenChange={(open) => { if (!open) setMetaItem(null) }}
         onSaved={() => void refresh()}
       />
     </div>

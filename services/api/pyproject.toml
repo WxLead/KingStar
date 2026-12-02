@@ -20,6 +20,15 @@ dependencies = [
   "fastmcp>=2.0.0",
 ]
 
+[project.optional-dependencies]
+desktop = [
+  "pywebview>=5.3",
+]
+desktop-build = [
+  "pyinstaller>=6.10",
+  "pillow>=10.0",
+]
+
 [tool.setuptools.package-data]
 start_api = ["agent/dsh_patches/*.yml"]
 

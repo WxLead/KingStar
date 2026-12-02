@@ -6,6 +6,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import type { AgentSessionSummary } from '@/services/api'
+import { desktopSecondaryButton } from '@/features/layout/desktopChrome'
 
 const UNTITLED = '新对话'
 
@@ -33,7 +34,7 @@ export function SessionSwitcher({
       <DropdownMenuTrigger asChild disabled={disabled}>
         <button
           type="button"
-          className="inline-flex items-center gap-1.5 rounded-xl border border-[#e4e6f0] bg-white px-3 py-2 text-[13px] font-semibold text-[#6a70a0] transition hover:border-[#c7d2fe] hover:text-[#4176e6] disabled:opacity-40"
+          className={desktopSecondaryButton}
           title="会话历史"
         >
           <MessageSquare size={14} className="shrink-0" />

@@ -120,6 +120,7 @@ export default function DocFindBar({
       m.classList.toggle('doc-find-current', i === active)
     })
     marks[active]?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' })
+    return () => clearHighlights(root)
   }, [open, query, text, scrollParentRef])
 
   // Only restyle + scroll when jumping between hits
